@@ -1,0 +1,19 @@
+# The inherited C/H sources contain mixed legacy encodings and line endings.
+# Preserve bytes; do not apply a repository-wide encoding/newline conversion.
+* -text
+
+*.md text eol=lf
+*.py text eol=lf
+*.ps1 text eol=crlf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+*.lib binary
+*.a binary
+*.pdf binary
+*.png binary
+*.jpg binary
+*.zip binary

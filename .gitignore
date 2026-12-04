@@ -1,0 +1,63 @@
+# IDE-local settings; toolchains live on each developer's computer.
+.idea/
+.vscode/
+*.iml
+.vs/
+
+# Keil build outputs and per-user debugger/session files.
+**/MDK-ARM/Omnidirectional_Infantry/
+**/MDK-ARM/Objects/
+**/MDK-ARM/Listings/
+*.uvoptx
+*.uvguix.*
+*.uvgui.*
+*.bak
+*.Bak
+*.axf
+*.hex
+*.bin
+*.map
+*.o
+*.obj
+*.dep
+*.d
+*.lst
+*.crf
+*.lnp
+JLinkLog.txt
+
+# Keep tool scripts, exclude copied projects/telemetry/generated host binaries.
+/codex-build-verification/*/
+/codex-build-verification/*-current.json
+/codex-build-verification/legacy-*.py
+/dm_axis_commissioning/
+/dm4310p_single_board_test/
+**/Steer-Omni_infantry_gimballll/
+
+# Native build caches, Python caches and local environment secrets.
+cmake-build-*/
+build/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.local.json
+
+# Original archives, not firmware source. Required .lib/.a files stay tracked.
+*.zip
+*.rar
+*.7z
+
+# Local project notes, calibration provenance and historical debug tooling.
+# Actual compiled calibration values remain in the tracked firmware headers.
+/*.md
+/*.json
+/.github/
+/V24_编译烧录.ps1
+/导出Git协作仓库.ps1
+/vt03_capture_check.py
+/codex-build-verification/*.py
+!/codex-build-verification/build_lift_hold_v25.py
