@@ -1,6 +1,7 @@
 #include "bsp_led.h"
 #include "remote_control.h"
 #include "vehicle_mode.h"
+#include "chassis_debug_config.h"
 #include "loader_control.h"
 extern VehicleControl vehicle_control;
 static volatile uint32_t recovery_tick;
@@ -616,10 +617,17 @@ void CAN_service_friction(void)
 void CAN_apply_lift_recovery(void)
 {
     uint32_t irq=__get_PRIMASK();__disable_irq();
+    /* Wheel-only mode deliberately ignores lift completion, not RC validity. */
+    if(CHASSIS_ONLY_DEBUG) {
+        vehicle_control.state=VEHICLE_FOLDED;
+        vehicle_control.requested_state=VEHICLE_FOLDED;
+        vehicle_control.blocked_reason=0U;
+    } else {
     uint8_t live=recovery_seen && HAL_GetTick()-recovery_tick<VEHICLE_STATE_TIMEOUT_MS;
     vehicle_control.state=live?recovery_state:VEHICLE_FAULT;
     vehicle_control.requested_state=live?recovery_desired:VEHICLE_FOLDED;
     vehicle_control.blocked_reason=live?recovery_error:3U;
+    }
     __set_PRIMASK(irq);
 }
 

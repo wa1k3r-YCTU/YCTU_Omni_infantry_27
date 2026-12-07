@@ -61,3 +61,4 @@ venv/
 /vt03_capture_check.py
 /codex-build-verification/*.py
 !/codex-build-verification/build_lift_hold_v25.py
+!/codex-build-verification/build_firmware.py
