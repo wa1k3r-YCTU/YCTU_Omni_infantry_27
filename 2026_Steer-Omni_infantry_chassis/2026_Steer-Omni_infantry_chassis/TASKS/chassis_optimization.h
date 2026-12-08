@@ -1,5 +1,6 @@
 #ifndef CHASSIS_OPTIMIZATION_H
 #define CHASSIS_OPTIMIZATION_H
+#include "../../../control_config.h"
 #include <stdint.h>
 #include <math.h>
 #include "reference_control.h"
@@ -9,13 +10,8 @@
 #define CHASSIS_RADIUS_M (CONTROL_WHEEL_RADIUS_MM*0.001f)
 #define CHASSIS_ARM_M (CONTROL_ARM_MM*0.001f) /* approximate user measurement 0.200..0.210m */
 #define CHASSIS_RPM_TO_MPS (6.28318530718f*CHASSIS_RADIUS_M/(60.0f*CHASSIS_GEAR_RATIO))
-#define CHASSIS_POWER_DEFAULT_W 60.0f
-#define CHASSIS_POWER_CURRENT_COEF 1.23e-7f
-#define CHASSIS_POWER_SPEED_COEF 1.453e-7f
-#define CHASSIS_POWER_IDLE_W 4.081f
 /* Reference output torque coefficient adapted to this gearbox and raw RPM.
    Model coefficients require measured input-power calibration on this vehicle. */
-#define CHASSIS_POWER_MECH_COEF ((20.0f/16384.0f)*0.3f/CHASSIS_GEAR_RATIO/9.549296586f)
 
 typedef struct {
     uint32_t status_tick,power_tick;

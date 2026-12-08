@@ -2,10 +2,11 @@
 #define VEHICLE_MODE_H
 #include <stdint.h>
 #include "reference_control.h"
+#include "match_yaw.h"
 
 #define CAN_VEHICLE_STATE_ID 0x44AU
-#define CAN_VEHICLE_RECOVERY_ID 0x44BU
-#define VEHICLE_RECOVERY_PROTOCOL_VERSION 1U
+#define CAN_VEHICLE_RECOVERY_ID 0x44DU
+#define VEHICLE_RECOVERY_PROTOCOL_VERSION 2U
 #define VEHICLE_STATE_TIMEOUT_MS 100U
 #define VEHICLE_STATE_PROTOCOL_VERSION 1U
 
@@ -67,7 +68,7 @@ static inline uint8_t VehicleResolveDrive(const VehicleControl *v, uint8_t activ
 {
     *angle=0.0f;*spin=0.0f;
     if (!active) return 0U;
-    if (v->state == VEHICLE_FOLDED) {
+    if (v->state == VEHICLE_FOLDED && yaw_fresh && MATCH_YAW_CALIBRATED) {
         *spin=stick_mode ? (float)ControlStick(right_stick)*(CONTROL_SPIN_TARGET/660.0f)
                          : v->mouse_turn;
         return 1U;

@@ -119,8 +119,8 @@ void FrictionService(void)
 
 void GIMBAL_ANG_PID(void)
 {
-    PID_calc(&yawDM4310AnglePID, INS_date.ol_Angle[0], angleset);
-    yaw_rate_target = yawDM4310AnglePID.out + yaw_stick_feedforward;
+    float error=PitchManualWrap((angleset-INS_date.ol_Angle[0])*0.01745329251994f);
+    yaw_rate_target = YAW_WORLD_ANGLE_KP*error + yaw_stick_feedforward;
     if(yaw_rate_target>YAW_DM_ANGLE_MAX_RATE_RAD_S)yaw_rate_target=YAW_DM_ANGLE_MAX_RATE_RAD_S;
     if(yaw_rate_target<-YAW_DM_ANGLE_MAX_RATE_RAD_S)yaw_rate_target=-YAW_DM_ANGLE_MAX_RATE_RAD_S;
 
@@ -146,6 +146,9 @@ void GIMBAL_TASK(void const * argument)
     uint32_t yaw_send_tick;
     uint32_t previous_generation = 0U;
     uint32_t mouse_total = 0U;
+    uint32_t pitch_mouse_total=0U,pitch_mouse_frame=0U,pitch_mouse_generation=0U;
+    int16_t pitch_mouse_stick=0;
+    uint32_t pitch_mouse_tick=0U;
     uint32_t control_tick;
     uint8_t stick_was_active=0U;
     GIMBAL_INIT();
@@ -162,7 +165,18 @@ void GIMBAL_TASK(void const * argument)
         /* Gimbal owns persistent lift intention; lower feedback never guesses mode. */
         LiftRecoveryService(task_rc.active,task_rc.mode,task_rc.custom_right,
             (task_rc.key.v & KEY_PRESSED_OFFSET_B)!=0U,task_rc.generation);
-        PitchManualService(task_rc.active,task_rc.mode,task_rc.mode==VT03_MODE_N?task_rc.rc.ch[3]:0,task_rc.generation);
+        if(!task_rc.active || pitch_mouse_generation!=task_rc.generation){
+            pitch_mouse_total=task_rc.mouse_total_y;pitch_mouse_stick=0;
+            pitch_mouse_generation=task_rc.generation;pitch_mouse_frame=task_rc.frame_id;
+        }
+        if(pitch_mouse_frame!=task_rc.frame_id){
+            int32_t delta=(int32_t)(task_rc.mouse_total_y-pitch_mouse_total);
+            float speed=task_rc.frame_dt_ms?-(float)delta*0.05f*1000.0f/task_rc.frame_dt_ms:0;
+            pitch_mouse_stick=(int16_t)PitchManualClamp(speed*(660.0f/60.0f),660.0f);
+            pitch_mouse_total=task_rc.mouse_total_y;pitch_mouse_frame=task_rc.frame_id;pitch_mouse_tick=now;
+        }
+        if(now-pitch_mouse_tick>=30U)pitch_mouse_stick=0;
+        PitchManualService(task_rc.active,task_rc.mode,task_rc.mode==VT03_MODE_N?task_rc.rc.ch[3]:pitch_mouse_stick,task_rc.generation);
         LiftProbeService(task_rc.active,task_rc.mode,LiftRecoveryRequested());
         if (task_rc.active && CAN_vehicle_deployed())
         {
@@ -201,7 +215,7 @@ void GIMBAL_TASK(void const * argument)
                     int16_t stick=task_rc.mode==VT03_MODE_N ? ControlStick(task_rc.rc.ch[2]) : 0;
                     /* Same right-stick direction as the reference; actual dt
                        and DM velocity capability replace unbounded per-loop accumulation. */
-                    yaw_stick_feedforward=-(float)stick*(YAW_DM_ANGLE_MAX_RATE_RAD_S/660.0f);
+                    yaw_stick_feedforward=-(float)stick*(YAW_MANUAL_RATE_RAD_S/660.0f);
                     if(stick_was_active && stick==0)
                         angleset=INS_date.ol_Angle[0];
                     stick_was_active=stick!=0;

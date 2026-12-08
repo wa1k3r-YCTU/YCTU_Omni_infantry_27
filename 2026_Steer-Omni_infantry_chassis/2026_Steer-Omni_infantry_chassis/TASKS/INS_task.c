@@ -22,6 +22,14 @@
   */
 
 #include "INS_task.h"
+#include "main.h"
+#include "chassis_imu_feedback.h"
+static volatile ChassisImuFeedback chassis_imu_feedback;
+ChassisImuFeedback ChassisImuRead(void)
+{
+    uint32_t irq=__get_PRIMASK();__disable_irq();
+    ChassisImuFeedback out=chassis_imu_feedback;__set_PRIMASK(irq);return out;
+}
 
 #include "main.h"
 
@@ -253,10 +261,12 @@ void INS_task(void const *pvParameters)
         }
 
 
+        uint8_t new_gyro=0U;
         if(gyro_update_flag & (1 << IMU_NOTIFY_SHFITS))
         {
             gyro_update_flag &= ~(1 << IMU_NOTIFY_SHFITS);
             BMI088_gyro_read_over(gyro_dma_rx_buf + BMI088_GYRO_RX_BUF_DATA_OFFSET, bmi088_real_data.gyro);
+            new_gyro=1U;
         }
 
         if(accel_update_flag & (1 << IMU_UPDATE_SHFITS))
@@ -275,6 +285,12 @@ void INS_task(void const *pvParameters)
 
         //rotate and zero drift 
         imu_cali_slove(INS_gyro, INS_accel, INS_mag, &bmi088_real_data, &ist8310_real_data);
+        if(new_gyro) {
+            ChassisImuFeedback sample=ChassisImuRead();
+            ChassisImuUpdate(&sample,INS_gyro,HAL_GetTick());
+            uint32_t irq=__get_PRIMASK();__disable_irq();
+            chassis_imu_feedback=sample;__set_PRIMASK(irq);
+        }
 
 
         //加速度计低通滤波

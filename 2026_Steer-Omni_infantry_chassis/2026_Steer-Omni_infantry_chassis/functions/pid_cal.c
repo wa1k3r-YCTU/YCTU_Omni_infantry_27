@@ -1,4 +1,5 @@
 #include "pid_cal.h"
+#include "../../../control_config.h"
 #include "struct_typedef.h"
 #include "pid.h"
 #include "CAN_receive.h"
@@ -18,13 +19,13 @@ PidTypeDef Pid_Vw_A;
 PidTypeDef Pid_Vw_V;
 extern PidTypeDef buffer_pid;
 //***********底盘变量*****************//
-static const fp32 M3508_speedPID_parameters[3]={5.3f,0.02f,2.5f};           //底盘轮电机速度p i d参数  
-static const fp32 M6020_speedPID_parameters[3]={60,0.36,0}; 
-static const fp32 M6020_anglePID_parameters[3]={5.3,0,0.06}; 
-static const fp32 Chassis_Follow_A_PID_parameters[3]={2.36,0,5}; 
-static const fp32 Chassis_Follow_V_PID_parameters[3]={16,0.01,1}; 
-static const fp32 Chassis_Spin_V_PID_parameters[3]={3,0,0};   
-static const fp32 M2006_speedPID_parameters[3]={10.0f,0.0f,0.0f};              //底盘拨弹电机速度p i d参数 
+static const fp32 M3508_speedPID_parameters[3]={CHASSIS_WHEEL_SPEED_KP,CHASSIS_WHEEL_SPEED_KI,CHASSIS_WHEEL_SPEED_KD};           //底盘轮电机速度p i d参数  
+static const fp32 M6020_speedPID_parameters[3]=LEGACY_STEER_SPEED_PID; 
+static const fp32 M6020_anglePID_parameters[3]=LEGACY_STEER_ANGLE_PID; 
+static const fp32 Chassis_Follow_A_PID_parameters[3]=LEGACY_FOLLOW_ANGLE_PID; 
+static const fp32 Chassis_Follow_V_PID_parameters[3]=LEGACY_FOLLOW_SPEED_PID; 
+static const fp32 Chassis_Spin_V_PID_parameters[3]=LEGACY_SPIN_SPEED_PID;   
+static const fp32 M2006_speedPID_parameters[3]={LOADER_SPEED_KP,LOADER_SPEED_KI,LOADER_SPEED_KD};              //底盘拨弹电机速度p i d参数 
 extern fp32 BufferPID_parameters[3];
 //*************************************//
 

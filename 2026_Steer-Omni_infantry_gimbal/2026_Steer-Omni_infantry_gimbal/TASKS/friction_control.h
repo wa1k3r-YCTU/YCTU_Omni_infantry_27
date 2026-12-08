@@ -1,20 +1,11 @@
 #ifndef FRICTION_CONTROL_H
 #define FRICTION_CONTROL_H
+#include "../../../control_config.h"
 #include <stdint.h>
 #include <math.h>
 
 #define CAN_FRICTION_COMMAND_ID 0x44BU
 #define CAN_FRICTION_STATUS_ID 0x44CU
-#define FRICTION_PROTOCOL_VERSION 1U
-#define FRICTION_LINK_TIMEOUT_MS 50U
-#define FRICTION_FEEDBACK_TIMEOUT_MS 20U
-#define FRICTION_TARGET_DPS 27500.0f /* actual reference SMALL_AMU_15 setpoint */
-#define FRICTION_TARGET_RPM (FRICTION_TARGET_DPS/6.0f)
-#define FRICTION_READY_RATIO 0.10f
-#define FRICTION_READY_HOLD_MS 100U
-#define FRICTION_CURRENT_LIMIT 15000.0f
-#define FRICTION_SPEED_KP 20.0f
-#define FRICTION_CURRENT_KP 0.7f
 
 typedef struct {
     uint32_t tick,age_ms,feedback_count[2],feedback_age_ms[2],ready_tick;

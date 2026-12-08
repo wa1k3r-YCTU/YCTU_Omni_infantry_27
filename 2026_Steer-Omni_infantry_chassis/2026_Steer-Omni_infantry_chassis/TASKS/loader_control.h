@@ -1,28 +1,11 @@
 #ifndef LOADER_CONTROL_H
 #define LOADER_CONTROL_H
+#include "../../../control_config.h"
 #include <stdint.h>
 #include <math.h>
 #include <string.h>
 #include "remote_control.h"
 
-#define LOADER_REDUCTION_RATIO 36.0f
-#define LOADER_POCKETS 8.0f
-#define LOADER_N_RATE_HZ 25.0f
-#define LOADER_S_RATE_HZ 100.0f /* reference command, capped to 25Hz below */
-#define LOADER_MAX_RATE_HZ 25.0f
-#define LOADER_DIRECTION 1.0f /* reference NORMAL; verify installed feed direction */
-#define LOADER_CURRENT_LIMIT 5000.0f
-#define LOADER_FEEDBACK_TIMEOUT_MS 20U
-#define LOADER_COMMAND_TIMEOUT_MS 20U
-#define LOADER_JAM_CURRENT 1800.0f
-#define LOADER_JAM_SPEED_RPM 200.0f /* reference 1200deg/s / 6 */
-#define LOADER_STARTUP_MS 250U
-#define LOADER_JAM_MS 80U
-#define LOADER_REVERSE_MS 120U
-#define LOADER_PAUSE_MS 40U
-#define LOADER_FORWARD_MS 180U
-#define LOADER_COOLDOWN_MS 300U
-#define LOADER_MAX_ATTEMPTS 3U
 
 enum { LOADER_NORMAL=0, LOADER_REVERSE, LOADER_PAUSE, LOADER_FORWARD,
        LOADER_COOLDOWN, LOADER_LOCKOUT };

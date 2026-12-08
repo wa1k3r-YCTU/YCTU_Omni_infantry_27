@@ -7,7 +7,7 @@
    Restore 0 and rebuild the CHASSIS before integrated vehicle operation.
    VT03 remains connected to the powered gimbal board; CAN1 forwarding is needed. */
 #ifndef CHASSIS_ONLY_DEBUG
-#define CHASSIS_ONLY_DEBUG 1U
+#define CHASSIS_ONLY_DEBUG 0U
 #endif
 
 #endif

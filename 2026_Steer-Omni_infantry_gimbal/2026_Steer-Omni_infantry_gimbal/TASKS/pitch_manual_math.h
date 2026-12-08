@@ -1,23 +1,13 @@
 #ifndef PITCH_MANUAL_MATH_H
 #define PITCH_MANUAL_MATH_H
+#include "../../../control_config.h"
 #include <math.h>
 #include <stdint.h>
 #include "pitch_horizontal_calibration.h"
 
 /* Angle target -> angle P -> IMU Y rate PI -> MIT torque, all SI units.
    These are bounded initial gains for DM4310P, not GM6020 raw-current gains. */
-#define PITCH_MANUAL_ANGLE_KP 35.00f    //角度环 P：角度偏差转换为目标角速度
-#define PITCH_MANUAL_SPEED_KP 0.85f    //速度环 P：对速度误差立即给力
-#define PITCH_MANUAL_SPEED_KI 0.10f    //速度环 I：逐渐建立承载力矩
-#define PITCH_MANUAL_RC_SPEED (60.0f*0.01745329251994f)    //满杆时目标角度的变化速度
-#define PITCH_MANUAL_CORRECTION_SPEED (270.0f*0.01745329251994f)    //角度环输出的最大目标速度
-#define PITCH_MANUAL_ACCEL (90.0f*0.01745329251994f)    //摇杆速度指令的加减速斜坡
-#define PITCH_MANUAL_TORQUE_LIMIT 2.00f    //最终请求扭矩限幅
-#define PITCH_MANUAL_RATE_FILTER_RAD_S 94.2477796077f /* 15 Hz */    //陀螺仪速度反馈低通
 /* Horizontal is calibrated separately; mechanical endpoints remain unknown. */
-#define PITCH_MANUAL_LIMITS_CALIBRATED 0U
-#define PITCH_MANUAL_MIN_RAD 0.0f
-#define PITCH_MANUAL_MAX_RAD 0.0f
 
 typedef struct {
     float previous_position,command_velocity,integral_nm,velocity_target,torque_raw;
@@ -100,7 +90,11 @@ static inline float PitchManualMathStep(PitchManualMath *s,float requested,
             s->position_target+=increment;
     }
 #if PITCH_MANUAL_LIMITS_CALIBRATED
-    s->position_target=fminf(PITCH_MANUAL_MAX_RAD,fmaxf(PITCH_MANUAL_MIN_RAD,s->position_target));
+    float low=s->horizontal_goal+(PITCH_MANUAL_MIN_RAD-PITCH_HORIZONTAL_IMU_RAD);
+    float high=s->horizontal_goal+(PITCH_MANUAL_MAX_RAD-PITCH_HORIZONTAL_IMU_RAD);
+    s->position_target=fminf(high,fmaxf(low,s->position_target));
+    if((s->position_target>=high && s->command_velocity>0) ||
+       (s->position_target<=low && s->command_velocity<0))s->command_velocity=0;
 #endif
     float error=s->position_target-s->position;
     s->velocity_target=PitchManualClamp(PITCH_MANUAL_ANGLE_KP*error,

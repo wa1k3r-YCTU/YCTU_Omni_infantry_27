@@ -28,6 +28,10 @@
 #include "CAN_receive.h"
 #include "pitch_manual_control.h"
 static volatile uint8_t chassis_vehicle_state;
+static volatile uint8_t match_yaw_flags;
+static volatile uint32_t match_yaw_tick;
+uint8_t CAN_match_yaw_ready(void){return HAL_GetTick()-match_yaw_tick<100U && (match_yaw_flags&7U)==7U;}
+uint8_t CAN_match_body_stopped(void){return HAL_GetTick()-match_yaw_tick<100U && (match_yaw_flags&8U)!=0U;}
 static volatile uint8_t chassis_vehicle_seen;
 static volatile uint32_t chassis_vehicle_tick;
 #include "main.h"
@@ -220,6 +224,11 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
             }
             else chassis_vehicle_seen=0U;
             break;
+        case 0x44EU:
+            if(rx_header.IDE==CAN_ID_STD && rx_header.RTR==CAN_RTR_DATA && rx_header.DLC==2U && rx_data[0]==1U){
+                match_yaw_flags=rx_data[1];match_yaw_tick=HAL_GetTick();
+            }else match_yaw_flags=0U;
+            break;
         case CAN_YAW_STATUS_ID:
             if (rx_header.DLC == 3)
             {
@@ -354,6 +363,10 @@ static HAL_StatusTypeDef DM_MIT_CtrlMotor(CAN_HandleTypeDef *hcan, uint16_t id,
     kp_raw = dm_float_to_uint(kp, 0.0f, 500.0f, 12);
     kd_raw = dm_float_to_uint(kd, 0.0f, 5.0f, 12);
     t = dm_float_to_uint(torque, t_min, t_max, 12);
+    if(torque<0.0f && t<4095U) {
+        float decoded=t_min+t*((t_max-t_min)/4095.0f);
+        if(decoded<torque)++t;
+    }
     data[0] = (uint8_t)(p >> 8);
     data[1] = (uint8_t)p;
     data[2] = (uint8_t)(v >> 4);

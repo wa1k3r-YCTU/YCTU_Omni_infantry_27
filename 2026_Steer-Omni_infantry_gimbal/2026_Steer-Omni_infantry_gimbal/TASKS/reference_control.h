@@ -1,29 +1,13 @@
 #ifndef REFERENCE_CONTROL_H
 #define REFERENCE_CONTROL_H
+#include "../../../control_config.h"
 #include <math.h>
 #include <stdint.h>
 /* Vehicle command units, not copied geometry or physical m/s.
    Reference: basic_framework/application/chassis/chassis_math.h and tuning. */
-#define CONTROL_STICK_DEADBAND 10
 /* Measured geometry; all speed goals remain rotor RPM for the existing PID. */
-#define CONTROL_GEAR_RATIO (268.0f/17.0f)
-#define CONTROL_WHEEL_RADIUS_MM 70.0f
-#define CONTROL_ARM_MM 205.0f
 /* Reference X-wheel body speed -> this vehicle's radial wheel-pair speed. */
-#define CONTROL_REFERENCE_TO_RPM (CONTROL_GEAR_RATIO/(19.0f*CONTROL_WHEEL_RADIUS_MM))
-#define CONTROL_INPUT_LIMIT (330000.0f*CONTROL_REFERENCE_TO_RPM)
-#define CONTROL_STICK_GAIN (CONTROL_INPUT_LIMIT/660.0f)
-#define CONTROL_KEY_SPEED (165000.0f*CONTROL_REFERENCE_TO_RPM)
-#define CONTROL_REMOTE_FULL_RPM (660.0f*CONTROL_STICK_GAIN)
-#define CONTROL_ACCEL (CONTROL_REMOTE_FULL_RPM / 0.6f)
-#define CONTROL_DECEL (2.0f * CONTROL_ACCEL)
 /* User setting: one revolution per 2 seconds; retain the 0.8s rate ramp. */
-#define CONTROL_SPIN_PERIOD_S 2.0f
-#define CONTROL_SPIN_TARGET (60.0f*CONTROL_GEAR_RATIO*CONTROL_ARM_MM/(CONTROL_SPIN_PERIOD_S*CONTROL_WHEEL_RADIUS_MM))
-#define CONTROL_SPIN_SLEW (CONTROL_SPIN_TARGET / 0.8f)
-#define CONTROL_TRANSLATION_SHARE 0.70f
-#define CONTROL_WHEEL_LIMIT (4500.0f*CONTROL_GEAR_RATIO/19.0f*77.5f/CONTROL_WHEEL_RADIUS_MM)
-#define CONTROL_Q_BIT (1U << 6)
 typedef struct { uint8_t spin, q_last; uint32_t generation; } ControlKeyboard;
 static inline int16_t ControlStick(int16_t v)
 {

@@ -16,7 +16,7 @@ uint8_t CAN_vehicle_deployed(void);
 
 #define CAN_YAW_TARGET_ID           0x445U
 #define CAN_YAW_STATUS_ID           0x446U
-#define CAN_YAW_RATE_MAX_MRAD_S     500
+#define CAN_YAW_RATE_MAX_MRAD_S     6000
 #define CAN_YAW_TIMEOUT_MS          100U
 
 
@@ -122,6 +122,8 @@ void CAN_send_yaw_target(uint8_t enabled, int16_t rate_mrad_s);
 void CAN_forward_vt03(void);
 uint8_t CAN_yaw_motor_enabled(void);
 float CAN_yaw_motor_rate_rad_s(void);
+uint8_t CAN_match_yaw_ready(void);
+uint8_t CAN_match_body_stopped(void);
 extern DJI_MotorFeedbackTypeDef motor_chassis_3508[2];
 extern Gimbal_controlTypeDef Gimbal_controltx;
 #endif

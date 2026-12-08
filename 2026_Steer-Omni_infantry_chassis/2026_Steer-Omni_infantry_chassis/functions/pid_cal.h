@@ -12,8 +12,8 @@
 #define WHEEL_SPEED_KI              0.014f
 #define WHEEL_SPEED1_KI             0.0f
 #define WHEEL_SPEED_KD              2.0f
-#define WHEEL_SPEED_MAX_OUT         16000.0f
-#define WHEEL_SPEED_MAX_IOUT        2000.0f
+#define WHEEL_SPEED_MAX_OUT         CHASSIS_WHEEL_CURRENT_LIMIT
+#define WHEEL_SPEED_MAX_IOUT        CHASSIS_WHEEL_INTEGRAL_LIMIT
 //底盘电流环参数
 #define WHEEL_GURRENT_KP            0.155f
 #define WHEEL_GURRENT_KI            0.1f

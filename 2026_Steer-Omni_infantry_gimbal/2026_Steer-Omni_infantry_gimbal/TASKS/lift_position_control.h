@@ -1,44 +1,21 @@
 #ifndef LIFT_POSITION_CONTROL_H
 #define LIFT_POSITION_CONTROL_H
+#include "../../../control_config.h"
 #include <math.h>
 #include <stdint.h>
 #include "pitch_manual_math.h"
 
 /* Provisional endpoints read passively on 2026-12-04. No motor zero command.
    These are output-joint radians, NOT IMU tilt or rotor-shaft radians. */
-#define LIFT_FOLDED_RAD 0.7337684631347656f
-#define LIFT_DEPLOYED_RAD (-0.8875026702880859f)
-#define LIFT_RETURN_TIME_S 1.0f
 /* Preserve the user's separately tuned lift motion gains and torque cap.
    A one-second SETPOINT trajectory does not guarantee physical arrival. */
-#define LIFT_ANGLE_KP 20.00f    //同样角度偏差要求更快纠正
-#define LIFT_SPEED_KP 1.50f    //运动跟不上时，更快增加扭矩
-#define LIFT_SPEED_KI 0.10f    //逐渐补足静止托举力；过大会过冲、晃动
-#define LIFT_CORRECTION_SPEED (270.0f*0.01745329251994f)
-#define LIFT_TORQUE_LIMIT_NM 7.0f    //最大允许扭矩
-#define LIFT_RATE_FILTER 94.2477796077f
-#define LIFT_ARRIVAL_RAD (10.0f*0.01745329251994f)
-#define LIFT_ARRIVAL_RATE (2.0f*0.01745329251994f)
-#define LIFT_LEVEL_ARRIVAL_RAD (10.0f*0.01745329251994f)
-#define LIFT_LEVEL_ARRIVAL_RATE (5.0f*0.01745329251994f)
-#define LIFT_ARRIVAL_DWELL_MS 200U
 
 /* V25: physical damping during travel, then a stiffer joint-position hold.
    Torque remains bounded by the user's LIFT_TORQUE_LIMIT_NM above.
    Kd uses filtered measured joint speed, not differentiated setpoints. */
-#define LIFT_MOVE_KD_NM_PER_RAD_S 0.30f
-#define LIFT_HOLD_KP_NM_PER_RAD 60.0f
-#define LIFT_HOLD_KD_NM_PER_RAD_S 3.0f
-#define LIFT_HOLD_KI_NM_PER_RAD_S (LIFT_SPEED_KI*LIFT_ANGLE_KP)
-#define LIFT_HOLD_BLEND_TIME_S 0.25f
-#define LIFT_HOLD_ENTRY_RAD (10.0f*0.01745329251994f)
-#define LIFT_HOLD_ENTRY_RATE (30.0f*0.01745329251994f)
 
 /* Pitch manual control may resume near the raised endpoint independently of
    the world-level error. It never resumes solely because one second elapsed. */
-#define LIFT_PITCH_RELEASE_RAD (10.0f*0.01745329251994f)
-#define LIFT_PITCH_RELEASE_RATE (10.0f*0.01745329251994f)
-#define LIFT_PITCH_RELEASE_DWELL_MS 200U
 
 typedef struct {
     float target,trajectory_velocity,rate,integral,velocity_target,torque;

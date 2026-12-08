@@ -4,6 +4,7 @@
 #include "pitch_manual_control.h"
 #include "lift_position_control.h"
 #include "vehicle_mode.h"
+#include "match_sequence.h"
 
 typedef struct {
     uint32_t magic,tick,desired,state,recovering,request_count,memory_valid,memory_error;
@@ -11,6 +12,7 @@ typedef struct {
     float goal,position,trajectory,velocity_target,torque,integral,level_error;
     uint32_t pitch_unlocked,arrival_blockers,hold_active,trajectory_done,pitch_release_blockers;
     float hold_blend,position_error,proportional_nm,damping_nm,torque_raw;
+    uint32_t sequence_stage,alignment_ready;float command_goal;
 } LiftRecoveryDebug;
 /* Bit masks explain a withheld arrival / Pitch release in passive telemetry. */
 enum {LR_BLOCK_INPUT=1U,LR_BLOCK_LOWER=2U,LR_BLOCK_PITCH=4U,LR_BLOCK_TRAJECTORY=8U,
@@ -32,6 +34,9 @@ static uint32_t lift_generation,lift_arrival_tick,lift_last_torque_tick,lift_las
 static uint8_t lift_arriving;
 static uint8_t lift_pitch_unlocked,lift_pitch_arriving;
 static uint32_t lift_pitch_arrival_tick;
+static MatchSequence match_sequence;
+static float match_hold_position;
+static uint8_t match_hold_captured,match_was_moving;
 
 uint8_t LiftRecoveryRequested(void){return lift_requested;}
 
@@ -52,6 +57,7 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
             lift_desired=next;++lift_recovery_debug.request_count;
             lift_recovering=1U;lift_position=(LiftPositionControl){0};
             lift_pitch_unlocked=lift_pitch_arriving=lift_arriving=0U;
+            match_sequence=(MatchSequence){0};match_hold_captured=0U;
         }
         lift_last_switch=now;
     }
@@ -67,12 +73,25 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     if(!lift_requested || !feedback || !upper) {
         lift_recovering=1U;lift_arriving=0U;lift_position=(LiftPositionControl){0};
         lift_pitch_unlocked=lift_pitch_arriving=0U;
+        match_sequence=(MatchSequence){0};match_hold_captured=0U;
         lift_recovery_debug.torque=lift_recovery_debug.integral=0.0f;
         lift_recovery_debug.velocity_target=0.0f;lift_recovery_debug.trajectory=fb.position;
     }
     float goal=lift_desired==VEHICLE_FOLDED?LIFT_FOLDED_RAD:LIFT_DEPLOYED_RAD;
     float level_error=PitchManualWrap(PITCH_HORIZONTAL_IMU_RAD-pitch.imu_tilt);
-    uint8_t trajectory_done=lift_position.initialized && lift_position.goal==goal &&
+    if(!match_hold_captured && feedback){match_hold_position=fb.position;match_hold_captured=1U;}
+    uint8_t move_ready=1U;
+    if(lift_recovering){
+        move_ready=MatchSequenceStep(&match_sequence,now,(uint8_t)lift_desired,
+            lift_requested && feedback && upper,CAN_match_yaw_ready(),CAN_match_body_stopped(),
+            fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD && fabsf(pitch.gyro_rate)<=LIFT_LEVEL_ARRIVAL_RATE);
+    }else match_sequence.stage=MATCH_READY;
+    if(!move_ready && match_was_moving && feedback){
+        match_hold_position=fb.position;lift_position=(LiftPositionControl){0};
+    }
+    match_was_moving=move_ready;
+    float command_goal=move_ready?goal:match_hold_position;
+    uint8_t trajectory_done=move_ready && lift_position.initialized && lift_position.goal==goal &&
         lift_position.elapsed>=LIFT_RETURN_TIME_S-.00001f;
     uint32_t base_blockers=(!lift_requested?LR_BLOCK_INPUT:0U) |
         (!feedback?LR_BLOCK_LOWER:0U) | (!upper?LR_BLOCK_PITCH:0U) |
@@ -84,7 +103,8 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
        gate on lower-joint arrival or the user's ability to aim the upper joint. */
     if(lift_recovering && !arrival_blockers) {
         if(!lift_arriving){lift_arriving=1U;lift_arrival_tick=now;}
-        if(now-lift_arrival_tick>=LIFT_ARRIVAL_DWELL_MS)lift_recovering=0U;
+        if(now-lift_arrival_tick>=LIFT_ARRIVAL_DWELL_MS &&
+           (lift_desired==VEHICLE_DEPLOYED || fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD))lift_recovering=0U;
     } else lift_arriving=0U;
     if(lift_recovering && !arrival_blockers)arrival_blockers|=LR_BLOCK_DWELL;
     uint32_t release_blockers=base_blockers |
@@ -122,7 +142,10 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     lift_recovery_debug.proportional_nm=lift_position.proportional_nm;
     lift_recovery_debug.damping_nm=lift_position.damping_nm;
     lift_recovery_debug.torque_raw=lift_position.torque_raw;
-    lift_recovery_debug.magic=0x4C520025U;
+    lift_recovery_debug.sequence_stage=match_sequence.stage;
+    lift_recovery_debug.alignment_ready=move_ready;
+    lift_recovery_debug.command_goal=command_goal;
+    lift_recovery_debug.magic=0x4C520026U;
     __set_PRIMASK(irq);
 }
 
@@ -139,7 +162,7 @@ float LiftRecoveryTorque(uint32_t now)
        !isfinite(fb.position) || !isfinite(fb.velocity)) {
         lift_position=(LiftPositionControl){0};lift_recovery_debug.torque=0;return 0;
     }
-    float torque=LiftPositionStep(&lift_position,lift_recovery_debug.goal,fb.position,fb.velocity,dt);
+    float torque=LiftPositionStep(&lift_position,lift_recovery_debug.command_goal,fb.position,fb.velocity,dt);
     lift_recovery_debug.trajectory=lift_position.target;
     lift_recovery_debug.velocity_target=lift_position.velocity_target;
     lift_recovery_debug.torque=torque;lift_recovery_debug.integral=lift_position.integral;
@@ -148,16 +171,17 @@ float LiftRecoveryTorque(uint32_t now)
 
 void LiftRecoverySendState(void)
 {
-    static uint32_t last;uint32_t now=HAL_GetTick();if(now-last<20U)return;
+    static uint32_t last,last_state=0xFFFFFFFFU;uint32_t now=HAL_GetTick();
+    if(now-last<20U && last_state==lift_recovery_debug.state)return;
     CAN_TxHeaderTypeDef h={0};uint32_t box;
     uint32_t irq=__get_PRIMASK();__disable_irq();
     LiftRecoveryDebug snapshot=lift_recovery_debug;__set_PRIMASK(irq);
-    uint8_t state=snapshot.magic==0x4C520025U?(uint8_t)snapshot.state:VEHICLE_FAULT;
+    uint8_t state=snapshot.magic==0x4C520026U?(uint8_t)snapshot.state:VEHICLE_FAULT;
     uint8_t d[4]={VEHICLE_RECOVERY_PROTOCOL_VERSION,state,
         (uint8_t)snapshot.desired,(uint8_t)snapshot.memory_error};
     h.StdId=CAN_VEHICLE_RECOVERY_ID;h.IDE=CAN_ID_STD;h.RTR=CAN_RTR_DATA;h.DLC=4U;
     irq=__get_PRIMASK();__disable_irq();
-    if(HAL_CAN_AddTxMessage(&hcan1,&h,d,&box)==HAL_OK){last=now;++lift_recovery_debug.tx_ok;}
+    if(HAL_CAN_AddTxMessage(&hcan1,&h,d,&box)==HAL_OK){last=now;last_state=snapshot.state;++lift_recovery_debug.tx_ok;}
     else ++lift_recovery_debug.tx_fail;
     __set_PRIMASK(irq);
 }
@@ -167,7 +191,7 @@ void LiftRecoveryLog(void)
     static uint32_t last;static char text[384];uint32_t now=HAL_GetTick();
     if(now-last<500U || huart1.gState!=HAL_UART_STATE_READY)return;
     uint32_t irq=__get_PRIMASK();__disable_irq();LiftRecoveryDebug d=lift_recovery_debug;__set_PRIMASK(irq);
-    int n=snprintf(text,sizeof(text),"[LIFT_HOLD_V25] t=%lu desired=%lu state=%lu recover=%lu ready=%lu/%lu goal=%ld p=%ld traj=%ld rate=%ld T=%ld I=%ld level=%ld memory=%lu/%lu/%lu pitch=%lu block=%lx/%lx done=%lu hold=%lu/%ld P=%ld D=%ld raw=%ld\r\n",
+    int n=snprintf(text,sizeof(text),"[MATCH_SEQUENCE_V26] t=%lu desired=%lu state=%lu recover=%lu ready=%lu/%lu goal=%ld p=%ld traj=%ld rate=%ld T=%ld I=%ld level=%ld memory=%lu/%lu/%lu pitch=%lu block=%lx/%lx done=%lu hold=%lu/%ld P=%ld D=%ld raw=%ld\r\n",
         (unsigned long)d.tick,(unsigned long)d.desired,(unsigned long)d.state,(unsigned long)d.recovering,
         (unsigned long)d.feedback_ready,(unsigned long)d.pitch_ready,(long)(d.goal*1000),
         (long)(d.position*1000),(long)(d.trajectory*1000),(long)(d.velocity_target*1000),

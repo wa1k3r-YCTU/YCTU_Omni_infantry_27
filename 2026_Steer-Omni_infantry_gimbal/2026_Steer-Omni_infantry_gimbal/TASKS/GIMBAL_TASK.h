@@ -13,11 +13,12 @@
 #define SHOOT_MAX_OUT FRICTION_CURRENT_LIMIT
 #define SHOOT_MAX_IOUT 10000.0f
 //yaw4010角度环参数
-#define YAW_DM_ANGLE_KP              2.0f
+#define YAW_DM_ANGLE_KP              (YAW_WORLD_ANGLE_KP*0.01745329251994f)
 #define YAW_DM_ANGLE_KI              0.0f
 #define YAW_DM_ANGLE_KD              0.0f
 #define YAW_DM_ANGLE_MAX_RATE_RAD_S  (CAN_YAW_RATE_MAX_MRAD_S * 0.001f)
 #define YAW_DM_ANGLE_MAX_IOUT        0.1f
+/* Manual Yaw rate is centralized in control_config.h. */
 //4310p_pitch速度环参数
 //4310p_pitch角度环参数
 

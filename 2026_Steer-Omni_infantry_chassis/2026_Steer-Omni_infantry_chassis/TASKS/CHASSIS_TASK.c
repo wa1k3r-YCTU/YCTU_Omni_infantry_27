@@ -152,6 +152,7 @@ void Chassis_KeyMouse_Ctrl(void)
     static uint8_t v_key_last;
     static uint32_t previous_generation;
     static ControlKeyboard reference_keyboard;
+    if(vehicle_control.state!=VEHICLE_DEPLOYED)reference_keyboard.spin=0U;
     /* B/custom-right requests are handled once by the vehicle coordinator. */
     uint8_t v_key_now=(task_rc.key.v & KEY_PRESSED_OFFSET_V)!=0U;
     if(previous_generation!=task_rc.generation)
@@ -250,7 +251,7 @@ void Chassis_Taget_Update(void)
     spin=Comm_Info.Chassis_Mode==Chassis_Spin ? CONTROL_SPIN_TARGET : 0.0f;
     if(!VehicleResolveDrive(&vehicle_control,task_rc.active,
         task_rc.mode==VT03_MODE_N,task_rc.rc.ch[2],yaw_fresh,
-        yaw_position_rad*RadiansToDegrees,spin,&drive_angle,&spin))
+        CHASSIS_GUN_TRANSFORM_SIGN*yaw_position_rad*RadiansToDegrees,spin,&drive_angle,&spin))
         Comm_Info.Chassis_Mode=Chassis_OFF;
     else if(vehicle_control.state==VEHICLE_FOLDED)
         Comm_Info.Chassis_Mode=Chassis_Follow; /* no Q/dial spin when folded */
@@ -272,7 +273,7 @@ void Chassis_Taget_Update(void)
     chassis_debug.input_forward_rpm=x;chassis_debug.input_right_rpm=y;
     ChassisSlewVector(&ramp_forward,&ramp_right,x,y,
                      CONTROL_ACCEL,CONTROL_DECEL,dt);
-    if(Comm_Info.Chassis_Mode==Chassis_OFF)spin=0.0f;
+    if(Comm_Info.Chassis_Mode==Chassis_OFF){spin=0.0f;ramp_spin=0.0f;}
     ramp_spin=ControlSlew(ramp_spin,spin,CONTROL_SPIN_SLEW,dt);
     chassis_debug.ramp_forward_rpm=ramp_forward;chassis_debug.ramp_right_rpm=ramp_right;
     chassis_debug.spin_rpm=ramp_spin;

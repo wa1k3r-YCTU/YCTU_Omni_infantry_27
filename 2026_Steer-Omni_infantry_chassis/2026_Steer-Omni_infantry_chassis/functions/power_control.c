@@ -1,3 +1,4 @@
+#include "../../../control_config.h"
 #include "power_control.h"
 #include "chassis_optimization.h"
 #include "CHASSIS_TASK.h"
@@ -8,7 +9,7 @@ extern Chassis_Info_Typedef Chassis_Info;
 volatile ChassisOptimizationDebug chassis_debug;
 /* Legacy init symbols retained; old steering allocation is retired. */
 PidTypeDef buffer_pid;
-fp32 BufferPID_parameters[3]={3.5f,0.0f,1.0f};
+fp32 BufferPID_parameters[3]=LEGACY_BUFFER_PID;
 fp32 k3508=1.0f,k6020=0.0f;
 void ChassisOptimizationStep(float dt)
 {

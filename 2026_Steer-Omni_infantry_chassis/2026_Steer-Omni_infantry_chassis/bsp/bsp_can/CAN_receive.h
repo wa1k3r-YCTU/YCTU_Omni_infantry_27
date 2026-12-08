@@ -2,6 +2,7 @@
 #ifndef CAN_RECEIVE_H
 #define CAN_RECEIVE_H
 #include "struct_typedef.h"
+#include "match_yaw.h"
 
 /* Read-only diagnostics. Counts are cumulative; TX counts mean HAL enqueue only. */
 typedef struct
@@ -43,13 +44,13 @@ uint8_t CAN_wheel_feedback_mask(void);
 /* Board-to-board CAN1 yaw command and telemetry. */
 #define CAN_YAW_TARGET_ID           0x445U
 #define CAN_YAW_STATUS_ID           0x446U
-#define CAN_YAW_RATE_MAX_MRAD_S     500
+#define CAN_YAW_RATE_MAX_MRAD_S     6000
 #define CAN_YAW_TIMEOUT_MS          100U
 
 #define DM_YAW_4310_CAN_ID          0x03U
 #define DM_YAW_4310_MASTER_ID       0x13U
 #define DM_YAW_DIRECTION            1.0f
-#define DM_YAW_ZERO_RAD             0.0f
+#define DM_YAW_ZERO_RAD             MATCH_YAW_FOLD_RAD
 
 uint8_t CAN_yaw_get_feedback(float *position_rad, float *velocity_rad_s);
 void CAN_service_yaw(void);
