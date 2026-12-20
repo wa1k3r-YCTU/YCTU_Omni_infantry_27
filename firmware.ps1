@@ -16,7 +16,7 @@ $role = if ($Action -eq 'FlashGimbal') { 'gimbal' } else { 'chassis' }
 & $python $builder --check $role
 if ($LASTEXITCODE -ne 0) { throw 'Firmware validation failed. Run -Action Build first.' }
 $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build\current.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$hex = Join-Path $PSScriptRoot $manifest.boards.$role.hex
+$hex = Join-Path $PSScriptRoot $manifest.boards.$role.flash_hex
 if ($CheckOnly) {
     Write-Host "Check passed for $role. No SWD connection or hardware action."
     return

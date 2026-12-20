@@ -4,6 +4,8 @@
 
 # Climber 四全向轮双 C 板控制工程
 
+成功Build后的烧录文件固定在 **`build/firmware/`**：`gimbal.hex`是云台，`chassis.hex`是底盘，可直接用于USB DFU或SWD工具。同目录提供BIN（起始地址`0x08000000`）及AXF/MAP调试文件。原编译、烧录命令不变。
+
 以原Climber框架改造，双板均使用RoboMaster C板。保留整车框架，底盘为四全向轮，遥控使用VT03；云台包含Yaw4310P、Pitch4310P和4340P升降连杆。
 
 - 当前源代码：**V25升降阻尼/位置保持候选**，完成构建及逻辑测试；不能视为已完成实车验证。

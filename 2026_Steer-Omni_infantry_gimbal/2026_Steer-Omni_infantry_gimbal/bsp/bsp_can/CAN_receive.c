@@ -28,6 +28,8 @@
 #include "CAN_receive.h"
 #include "pitch_manual_control.h"
 static volatile uint8_t chassis_vehicle_state;
+static volatile int16_t chassis_body_rate_mrad_s;
+static volatile uint8_t chassis_body_rate_valid;
 static volatile uint8_t match_yaw_flags;
 static volatile uint32_t match_yaw_tick;
 uint8_t CAN_match_yaw_ready(void){return HAL_GetTick()-match_yaw_tick<100U && (match_yaw_flags&7U)==7U;}
@@ -230,11 +232,14 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
             }else match_yaw_flags=0U;
             break;
         case CAN_YAW_STATUS_ID:
-            if (rx_header.DLC == 3)
+            if (rx_header.IDE==CAN_ID_STD && rx_header.RTR==CAN_RTR_DATA &&
+                (rx_header.DLC==3 || (rx_header.DLC==6 && rx_data[5]<=1U)))
             {
                 chassis_yaw_rate_mrad_s = (int16_t)(((uint16_t)rx_data[1] << 8) | rx_data[2]);
                 chassis_yaw_status_tick = HAL_GetTick();
                 chassis_yaw_enabled = (rx_data[0] == 1U);
+                chassis_body_rate_valid=rx_header.DLC==6 && rx_data[5];
+                chassis_body_rate_mrad_s=rx_header.DLC==6?(int16_t)(((uint16_t)rx_data[3]<<8)|rx_data[4]):0;
             }
             break;
         default:
@@ -512,11 +517,16 @@ float CAN_yaw_motor_rate_rad_s(void)
     return CAN_yaw_motor_enabled() ? chassis_yaw_rate_mrad_s * 0.001f : 0.0f;
 }
 
+float CAN_yaw_body_rate_rad_s(void)
+{
+    return chassis_body_rate_valid && HAL_GetTick()-chassis_yaw_status_tick<CAN_YAW_TIMEOUT_MS?
+        chassis_body_rate_mrad_s*.001f:0.0f;
+}
 void CAN_send_yaw_target(uint8_t enabled, int16_t rate_mrad_s)
 {
-    uint16_t rate = (uint16_t)rate_mrad_s;
-    uint8_t data[8] = {enabled, (uint8_t)(rate >> 8), (uint8_t)rate};
-    DM_SendFrame(&hcan1, CAN_YAW_TARGET_ID, data, 3U);
+    uint16_t rate=(uint16_t)rate_mrad_s;
+    uint8_t data[3]={enabled,(uint8_t)(rate>>8),(uint8_t)rate};
+    DM_SendFrame(&hcan1,CAN_YAW_TARGET_ID,data,3U);
 }
 
 void CAN_send_friction_status(uint8_t enabled,uint8_t ready,uint8_t fresh_mask,

@@ -194,7 +194,7 @@ void Chassis_KeyMouse_Ctrl(void)
 
     // 逻辑相减，计算最终方向因子 (-1, 0, 1)，完美抵消按键冲突
     key_vx = (key_w - key_s) * key_speed;
-    key_vy = (key_a - key_d) * key_speed;
+    key_vy = (key_d - key_a) * key_speed;
 
     // ---- 4. 赋值给底盘统一输入接口 ----
     Chassis_Info.Raw.Vx = key_vx;

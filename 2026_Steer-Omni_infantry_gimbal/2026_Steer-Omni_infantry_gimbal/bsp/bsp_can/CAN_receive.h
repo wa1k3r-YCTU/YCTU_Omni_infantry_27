@@ -122,6 +122,7 @@ void CAN_send_yaw_target(uint8_t enabled, int16_t rate_mrad_s);
 void CAN_forward_vt03(void);
 uint8_t CAN_yaw_motor_enabled(void);
 float CAN_yaw_motor_rate_rad_s(void);
+float CAN_yaw_body_rate_rad_s(void);
 uint8_t CAN_match_yaw_ready(void);
 uint8_t CAN_match_body_stopped(void);
 extern DJI_MotorFeedbackTypeDef motor_chassis_3508[2];

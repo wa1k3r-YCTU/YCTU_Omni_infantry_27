@@ -1,5 +1,6 @@
 #include "GIMBAL_TASK.h"
 #include "reference_control.h"
+#include "yaw_world_control.h"
 #include "cmsis_os.h"
 #include "bsp_can.h"
 #include "CAN_receive.h"
@@ -43,6 +44,7 @@ static const fp32 gimbal_yawDM4310Angle_PID_parameters[3] = {YAW_DM_ANGLE_KP, YA
 float angleset=360;
 static float yaw_rate_target;
 static float yaw_stick_feedforward;
+YawWorldControl yaw_world_control;
 
 fp32 Last_angle=360;//开机启动last要和now一样
 //****************底盘MODE*******************//
@@ -119,11 +121,7 @@ void FrictionService(void)
 
 void GIMBAL_ANG_PID(void)
 {
-    float error=PitchManualWrap((angleset-INS_date.ol_Angle[0])*0.01745329251994f);
-    yaw_rate_target = YAW_WORLD_ANGLE_KP*error + yaw_stick_feedforward;
-    if(yaw_rate_target>YAW_DM_ANGLE_MAX_RATE_RAD_S)yaw_rate_target=YAW_DM_ANGLE_MAX_RATE_RAD_S;
-    if(yaw_rate_target<-YAW_DM_ANGLE_MAX_RATE_RAD_S)yaw_rate_target=-YAW_DM_ANGLE_MAX_RATE_RAD_S;
-
+    yaw_rate_target=yaw_world_control.rate;
 }
 /* Compatibility entry: every invocation still passes permission/freshness gates. */
 void SHOOT_NORM_PID(void) {FrictionService();}
@@ -142,7 +140,8 @@ void Handle_Angle360_PID_Over_Zero0(float *last, float *now,float *out)
 }
 void GIMBAL_TASK(void const * argument)
 {
-    uint8_t last_mode = 0U;
+    uint32_t yaw_mouse_frame=0U,yaw_mouse_tick=0U;
+    float yaw_mouse_rate=0.0f;
     uint32_t yaw_send_tick;
     uint32_t previous_generation = 0U;
     uint32_t mouse_total = 0U;
@@ -150,7 +149,7 @@ void GIMBAL_TASK(void const * argument)
     int16_t pitch_mouse_stick=0;
     uint32_t pitch_mouse_tick=0U;
     uint32_t control_tick;
-    uint8_t stick_was_active=0U;
+
     GIMBAL_INIT();
     yaw_send_tick = HAL_GetTick();
     control_tick=yaw_send_tick;
@@ -171,7 +170,7 @@ void GIMBAL_TASK(void const * argument)
         }
         if(pitch_mouse_frame!=task_rc.frame_id){
             int32_t delta=(int32_t)(task_rc.mouse_total_y-pitch_mouse_total);
-            float speed=task_rc.frame_dt_ms?-(float)delta*0.05f*1000.0f/task_rc.frame_dt_ms:0;
+            float speed=task_rc.frame_dt_ms?(float)delta*0.05f*1000.0f/task_rc.frame_dt_ms:0;
             pitch_mouse_stick=(int16_t)PitchManualClamp(speed*(660.0f/60.0f),660.0f);
             pitch_mouse_total=task_rc.mouse_total_y;pitch_mouse_frame=task_rc.frame_id;pitch_mouse_tick=now;
         }
@@ -187,51 +186,40 @@ void GIMBAL_TASK(void const * argument)
             }
         }
 
-        // 如果模式改变，将目标角度设为当前实际角度
-        uint8_t yaw_ready = CAN_yaw_motor_enabled();
-        if (current_mode != last_mode || !yaw_ready || previous_generation != task_rc.generation)
-        {
-            angleset = INS_date.ol_Angle[0];
-            Last_angle = INS_date.ol_Angle[0];
-            // 可选：重置 PID 积分项，防止积分饱和
-//            PID_clear(&yawDM4310AnglePID);
-//            
-            last_mode = current_mode;
-            previous_generation = task_rc.generation;
-            mouse_total = task_rc.mouse_total_x;
-            PID_clear(&yawDM4310AnglePID);
-            stick_was_active=0U;
+        /* Physical world heading is independent of spin mode and legacy display angles. */
+        uint8_t yaw_ready=CAN_yaw_motor_enabled();
+        /* Restore the proven heading path. No new IMU validity gate on manual Yaw. */
+        float yaw_heading=INS_date.ol_Angle[0]*0.01745329251994f;
+        if(!task_rc.active || previous_generation!=task_rc.generation){
+            yaw_world_control=(YawWorldControl){0};
+            previous_generation=task_rc.generation;
+            mouse_total=task_rc.mouse_total_x;yaw_mouse_frame=task_rc.frame_id;
+            yaw_mouse_rate=0.0f;yaw_mouse_tick=now;
         }
-
-        // 原有模式处理逻辑（需统一调用 Handle_Angle360_PID_Over_Zero0）
+        if(yaw_mouse_frame!=task_rc.frame_id){
+            int32_t delta=(int32_t)(task_rc.mouse_total_x-mouse_total);
+            yaw_mouse_rate=task_rc.frame_dt_ms?-(float)delta*.05f*.01745329251994f*
+                1000.0f/task_rc.frame_dt_ms:0.0f;
+            mouse_total=task_rc.mouse_total_x;yaw_mouse_frame=task_rc.frame_id;yaw_mouse_tick=now;
+        }
+        if((uint32_t)(now-yaw_mouse_tick)>=30U)yaw_mouse_rate=0.0f;
+        /* Do not recapture heading when spin starts/stops, or when the stick centers. */
         switch(current_mode)
         {
             case 1:
             case 2:
             case 3:
-                if (yaw_ready)
-                {
-                    float delta=0.0f;
-                    int16_t stick=task_rc.mode==VT03_MODE_N ? ControlStick(task_rc.rc.ch[2]) : 0;
-                    /* Same right-stick direction as the reference; actual dt
-                       and DM velocity capability replace unbounded per-loop accumulation. */
-                    yaw_stick_feedforward=-(float)stick*(YAW_MANUAL_RATE_RAD_S/660.0f);
-                    if(stick_was_active && stick==0)
-                        angleset=INS_date.ol_Angle[0];
-                    stick_was_active=stick!=0;
-                    if(task_rc.mode==VT03_MODE_N)
-                        delta=yaw_stick_feedforward*dt*57.2957795131f;
-                    else
-                    {
-                        delta=-(int32_t)(task_rc.mouse_total_x-mouse_total)*0.05f;
-                        mouse_total=task_rc.mouse_total_x;
-                    }
-                    angleset=ControlYawTarget(angleset,INS_date.ol_Angle[0],delta,
-                        YAW_DM_ANGLE_MAX_RATE_RAD_S,YAW_DM_ANGLE_KP);
+                if(yaw_ready){
+                    int16_t stick=task_rc.mode==VT03_MODE_N?ControlStick(task_rc.rc.ch[2]):0;
+                    yaw_stick_feedforward=task_rc.mode==VT03_MODE_N?
+                        -(float)stick*(YAW_MANUAL_RATE_RAD_S/660.0f):yaw_mouse_rate;
+                    YawWorldStep(&yaw_world_control,1U,yaw_heading,yaw_stick_feedforward,
+                        CAN_yaw_body_rate_rad_s(),dt);
+                    angleset=yaw_world_control.target*57.2957795131f;
+                    Last_angle=INS_date.ol_Angle[0];
                     GIMBAL_ANG_PID();
-                }
-                else
-                {
+                }else{
+                    YawWorldStep(&yaw_world_control,0U,0,0,0,dt);
                     GIMBAL_ZEFR_PID();
                 }
                 Gimbal_controltx.vx = task_rc.mode == VT03_MODE_N ? ControlStick(task_rc.rc.ch[0]) * CONTROL_STICK_GAIN : 0;
@@ -239,6 +227,7 @@ void GIMBAL_TASK(void const * argument)
                 Gimbal_controltx.mode = current_mode;
                 break;
             default:
+                YawWorldStep(&yaw_world_control,0U,0,0,0,dt);
                 GIMBAL_ZEFR_PID();
                 Gimbal_controltx.vx = 0;
                 Gimbal_controltx.vy = 0;
@@ -246,11 +235,13 @@ void GIMBAL_TASK(void const * argument)
                 break;
         }
         // 统一处理角度跨零
-        if (HAL_GetTick() - yaw_send_tick >= 8U)
+        if (HAL_GetTick() - yaw_send_tick >= YAW_COMMAND_PERIOD_MS)
         {
             uint8_t valid_rate = (yaw_rate_target >= -YAW_DM_ANGLE_MAX_RATE_RAD_S &&
                                   yaw_rate_target <= YAW_DM_ANGLE_MAX_RATE_RAD_S);
             yaw_send_tick = HAL_GetTick();
+            /* Enable REQUEST must not require already-enabled FEEDBACK: circular wait.
+               Target stays zero until fresh enabled feedback permits motion above. */
             CAN_send_yaw_target(remote_control_active() && CAN_vehicle_deployed() && current_mode != 0U && valid_rate,
                                 valid_rate ? (int16_t)(yaw_rate_target * 1000.0f) : 0);
         }

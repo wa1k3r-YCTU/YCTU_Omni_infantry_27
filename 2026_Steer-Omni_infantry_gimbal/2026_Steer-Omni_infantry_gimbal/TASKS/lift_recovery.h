@@ -37,6 +37,9 @@ static uint32_t lift_pitch_arrival_tick;
 static MatchSequence match_sequence;
 static float match_hold_position;
 static uint8_t match_hold_captured,match_was_moving;
+/* 仅升起态启动/电机掉电恢复使用：下端到位 -> 上端回水平 -> 恢复整车控制。 */
+static uint8_t lift_restore_deployed,lift_restore_lower_ready,lift_restore_level_stable;
+static uint32_t lift_restore_level_tick;
 
 uint8_t LiftRecoveryRequested(void){return lift_requested;}
 
@@ -46,6 +49,7 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     if(!lift_initialized) {
         LiftMemoryLoad(&lift_memory);lift_initialized=1U;
         lift_desired=lift_memory.mode; /* Empty journal defaults FOLDED. */
+        lift_restore_deployed=lift_desired==VEHICLE_DEPLOYED;
         lift_key_last=down;lift_generation=generation;
     }
     lift_requested=active && (mode==VT03_MODE_N || mode==VT03_MODE_S);
@@ -58,6 +62,7 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
             lift_recovering=1U;lift_position=(LiftPositionControl){0};
             lift_pitch_unlocked=lift_pitch_arriving=lift_arriving=0U;
             match_sequence=(MatchSequence){0};match_hold_captured=0U;
+            lift_restore_deployed=lift_restore_lower_ready=lift_restore_level_stable=0U;
         }
         lift_last_switch=now;
     }
@@ -71,6 +76,8 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     uint8_t upper=pitch.phase==2U && pitch.imu_valid &&
         pitch.feedback_count && now-pitch.feedback_tick<100U && now-pitch.imu_tick<=20U;
     if(!lift_requested || !feedback || !upper) {
+        if(lift_desired==VEHICLE_DEPLOYED)lift_restore_deployed=1U;
+        lift_restore_lower_ready=lift_restore_level_stable=0U;
         lift_recovering=1U;lift_arriving=0U;lift_position=(LiftPositionControl){0};
         lift_pitch_unlocked=lift_pitch_arriving=0U;
         match_sequence=(MatchSequence){0};match_hold_captured=0U;
@@ -84,7 +91,8 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     if(lift_recovering){
         move_ready=MatchSequenceStep(&match_sequence,now,(uint8_t)lift_desired,
             lift_requested && feedback && upper,CAN_match_yaw_ready(),CAN_match_body_stopped(),
-            fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD && fabsf(pitch.gyro_rate)<=LIFT_LEVEL_ARRIVAL_RATE);
+            lift_restore_deployed ||
+            (fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD && fabsf(pitch.gyro_rate)<=LIFT_LEVEL_ARRIVAL_RATE));
     }else match_sequence.stage=MATCH_READY;
     if(!move_ready && match_was_moving && feedback){
         match_hold_position=fb.position;lift_position=(LiftPositionControl){0};
@@ -99,15 +107,30 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     uint32_t arrival_blockers=base_blockers |
         (fabsf(fb.position-goal)>LIFT_ARRIVAL_RAD?LR_BLOCK_POSITION:0U) |
         (fabsf(fb.velocity)>LIFT_ARRIVAL_RATE?LR_BLOCK_SPEED:0U);
-    /* Upper world-level control continues, but its residual error is NOT a
-       gate on lower-joint arrival or the user's ability to aim the upper joint. */
+    /* 恢复升起态时，下端稳定到位后才释放Pitch关节保持，开始世界水平轨迹。
+     * 此前不把Pitch水平误差作为4340运动前置条件，避免相互等待。
+     */
     if(lift_recovering && !arrival_blockers) {
         if(!lift_arriving){lift_arriving=1U;lift_arrival_tick=now;}
-        if(now-lift_arrival_tick>=LIFT_ARRIVAL_DWELL_MS &&
-           (lift_desired==VEHICLE_DEPLOYED || fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD))lift_recovering=0U;
+        if(now-lift_arrival_tick>=LIFT_ARRIVAL_DWELL_MS){
+            if(lift_restore_deployed)lift_restore_lower_ready=1U;
+            else if(lift_desired==VEHICLE_DEPLOYED || fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD)
+                lift_recovering=0U;
+        }
     } else lift_arriving=0U;
+    if(lift_restore_deployed && lift_restore_lower_ready){
+        uint8_t level_ready=move_ready && !arrival_blockers && upper && !pitch.homing &&
+            fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD && fabsf(pitch.gyro_rate)<=LIFT_LEVEL_ARRIVAL_RATE;
+        if(level_ready){
+            if(!lift_restore_level_stable){lift_restore_level_stable=1U;lift_restore_level_tick=now;}
+            if(now-lift_restore_level_tick>=LIFT_ARRIVAL_DWELL_MS){
+                lift_restore_deployed=0U;lift_recovering=0U;
+            }
+        }else lift_restore_level_stable=0U;
+    }
     if(lift_recovering && !arrival_blockers)arrival_blockers|=LR_BLOCK_DWELL;
     uint32_t release_blockers=base_blockers |
+        (lift_restore_deployed?LR_BLOCK_PITCH:0U) |
         (fabsf(fb.position-goal)>LIFT_PITCH_RELEASE_RAD?LR_BLOCK_POSITION:0U) |
         (fabsf(fb.velocity)>LIFT_PITCH_RELEASE_RATE?LR_BLOCK_SPEED:0U);
     if(lift_desired==VEHICLE_FOLDED) {
@@ -119,8 +142,8 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     if(!lift_pitch_unlocked && !release_blockers)release_blockers|=LR_BLOCK_DWELL;
     /* Once raised, a mechanical disturbance is corrected by the hold loop.
        It must not restart homing or repeatedly seize the Pitch controls. */
-    /* Every recovery starts a fresh world-horizontal trajectory, even if the
-       Pitch motor itself stayed powered while the lower motor dropped out. */
+    PitchManualRecoveryHold(lift_restore_deployed && !lift_restore_lower_ready);
+    /* Releasing the joint hold starts a NEW level trajectory at current IMU tilt. */
     PitchManualRequireLevel(!lift_pitch_unlocked || lift_desired==VEHICLE_FOLDED);
     irq=__get_PRIMASK();__disable_irq();
     lift_recovery_debug.tick=now;lift_recovery_debug.desired=lift_desired;

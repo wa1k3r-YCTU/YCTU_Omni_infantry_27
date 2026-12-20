@@ -14,6 +14,9 @@ typedef struct {
 volatile ChassisBodyRateDebug chassis_body_rate_debug;
 static YawTorqueControl yaw_torque_control;
 static uint32_t yaw_torque_tick;
+static uint8_t yaw_folded_hold;
+static float yaw_hold_relative;
+volatile YawStabilityDebug yaw_stability_debug;
 #include "loader_control.h"
 extern VehicleControl vehicle_control;
 static volatile uint32_t recovery_tick;
@@ -94,6 +97,8 @@ volatile YawPositionFeedback yaw_position_debug;
  static volatile uint8_t yaw_target_enabled;
  static volatile int16_t yaw_target_rate_mrad_s;
  static volatile uint32_t yaw_target_tick;
+static volatile int16_t yaw_world_rate_mrad_s;
+static volatile uint8_t yaw_world_rate_valid;
  volatile uint32_t gimbal_control_tick;
  volatile uint8_t gimbal_control_seen;
  Chassis_dataTypeDef Chassis_data_tx;
@@ -286,12 +291,17 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
             break;
         case CAN_YAW_TARGET_ID:
             if (rx_header.IDE == CAN_ID_STD && rx_header.RTR == CAN_RTR_DATA &&
-                rx_header.DLC == 3 && rx_data[0] <= 1U)
+                (rx_header.DLC == 3 || rx_header.DLC == 8) && rx_data[0] <= 1U)
             {
                 int16_t rate = (int16_t)(((uint16_t)rx_data[1] << 8) | rx_data[2]);
-                if (rate >= -CAN_YAW_RATE_MAX_MRAD_S && rate <= CAN_YAW_RATE_MAX_MRAD_S)
+                int16_t measured=rx_header.DLC==8?(int16_t)(((uint16_t)rx_data[3]<<8)|rx_data[4]):0;
+                uint8_t frame_valid=rx_header.DLC==3 || (rx_data[7]==2U && rx_data[5]<=1U &&
+                    measured>=-20000 && measured<=20000);
+                if (frame_valid && rate >= -CAN_YAW_RATE_MAX_MRAD_S && rate <= CAN_YAW_RATE_MAX_MRAD_S)
                 {
                     yaw_target_rate_mrad_s = rate;
+                    yaw_world_rate_mrad_s=measured;
+                    yaw_world_rate_valid=rx_header.DLC==8 && rx_data[5];
                     yaw_target_tick = HAL_GetTick();
                     yaw_target_enabled = rx_data[0];
                     ++yaw_diagnostic.target_count;
@@ -741,8 +751,10 @@ static void yaw_send_mit_velocity(int16_t rate_mrad_s)
     uint32_t now=HAL_GetTick();
     float dt=yaw_torque_tick?fminf(.020f,(now-yaw_torque_tick)*.001f):.004f;
     yaw_torque_tick=now;
-    float torque=YawTorqueStep(&yaw_torque_control,rate_mrad_s*.001f,
-                               DM_YAW_DIRECTION*yaw_velocity_rad_s,dt)*DM_YAW_DIRECTION;
+    float torque=(yaw_folded_hold==1U?
+        YawFoldedHoldStep(&yaw_torque_control,yaw_hold_relative,DM_YAW_DIRECTION*yaw_velocity_rad_s,dt):
+        YawTorqueStep(&yaw_torque_control,rate_mrad_s*.001f,DM_YAW_DIRECTION*yaw_velocity_rad_s,dt))*DM_YAW_DIRECTION;
+    torque=YawTorqueClamp(torque,yaw_folded_hold?YAW_FOLDED_TORQUE_LIMIT_NM:YAW_TORQUE_LIMIT_NM);
     /* MIT pure torque; zero Kp/Kd prevents bypassing the application3Nm cap.
        J4310P protocol torque range remains +/-10Nm, not +/-3Nm. */
     float scaled=(torque+10.0f)*(4095.0f/20.0f);
@@ -767,11 +779,13 @@ static float match_body_rate(void)
         wheel*=CHASSIS_WHEEL_BODY_RATE_SIGN*.25f*(6.28318530718f/60.0f)*CONTROL_WHEEL_RADIUS_MM/
             (CONTROL_GEAR_RATIO*CONTROL_ARM_MM);
     }
-    float selected=ready?imu.rate:wheel;
+    /* Raw timestamped gyro avoids adding the 20Hz display-filter lag to feedforward. */
+    float fast=CHASSIS_IMU_RATE_SIGN*imu.gyro[CHASSIS_IMU_RATE_AXIS];
+    float selected=ready?fast:wheel;
     chassis_body_rate_debug.tick=now;chassis_body_rate_debug.source=ready?1U:(mask==15U?2U:0U);
     chassis_body_rate_debug.imu_tick=imu.tick;chassis_body_rate_debug.imu_count=imu.count;
     chassis_body_rate_debug.imu_valid=ready;chassis_body_rate_debug.wheel_mask=mask;
-    chassis_body_rate_debug.imu_rate=imu.rate;chassis_body_rate_debug.wheel_rate=wheel;
+    chassis_body_rate_debug.imu_rate=fast;chassis_body_rate_debug.wheel_rate=wheel;
     chassis_body_rate_debug.selected_rate=selected;
     return selected;
 }
@@ -808,6 +822,8 @@ void CAN_service_yaw(void)
     if(!fresh && yaw_position_debug.valid)YawPositionInvalidate(&yaw_position_debug);
     uint8_t position_ready=YawPositionFresh(&yaw_position_debug,now);
     float position_snapshot=yaw_position_rad;
+    float measured_world=yaw_world_rate_mrad_s*.001f;
+    uint8_t measured_world_valid=yaw_world_rate_valid && now-yaw_target_tick<CAN_YAW_TIMEOUT_MS;
     uint8_t peer_live=recovery_seen && now-recovery_tick<VEHICLE_STATE_TIMEOUT_MS;
     enabled_target = MATCH_YAW_CALIBRATED && peer_live && remote_control_active() &&
         (vehicle_control.state!=VEHICLE_DEPLOYED ||
@@ -815,6 +831,7 @@ void CAN_service_yaw(void)
     __set_PRIMASK(primask);
 
     uint8_t stopped=match_wheels_stopped();
+    float body_rate=match_body_rate();
     float relative=DM_YAW_DIRECTION*(position_snapshot-DM_YAW_ZERO_RAD);
     uint8_t flags=(fresh && motor_status==1U?1U:0U) | (MATCH_YAW_CALIBRATED?2U:0U) |
         (fresh && motor_status==1U && position_ready && fabsf(MatchYawWrap(relative))<=MATCH_YAW_HOME_TOL &&
@@ -823,12 +840,14 @@ void CAN_service_yaw(void)
     if (fresh)
     {
         uint16_t rate = (uint16_t)(int16_t)(DM_YAW_DIRECTION * yaw_velocity_rad_s * 1000.0f);
-        uint8_t status[8] = {motor_status, (uint8_t)(rate >> 8), (uint8_t)rate};
-        yaw_send_frame(&hcan1, CAN_YAW_STATUS_ID, status, 3U);
+        uint16_t body=(uint16_t)(int16_t)(fminf(20.0f,fmaxf(-20.0f,body_rate))*1000.0f);
+        uint8_t status[8] = {motor_status,(uint8_t)(rate>>8),(uint8_t)rate,
+            (uint8_t)(body>>8),(uint8_t)body,(uint8_t)(chassis_body_rate_debug.source!=0U)};
+        yaw_send_frame(&hcan1,CAN_YAW_STATUS_ID,status,6U);
     }
 
     if(!enabled_target || !fresh || !position_ready || motor_status!=1U || yaw_enable_phase!=2U){
-        yaw_torque_control=(YawTorqueControl){0};yaw_torque_tick=0U;
+        yaw_torque_control=(YawTorqueControl){0};yaw_torque_tick=0U;yaw_folded_hold=0U;
     }
     if (!enabled_target)
         yaw_enable_phase = 0U;
@@ -874,8 +893,19 @@ void CAN_service_yaw(void)
             return;
         }
         float relative=DM_YAW_DIRECTION*(position_snapshot-DM_YAW_ZERO_RAD);
+        float world=YawTorqueClamp(yaw_target_rate_mrad_s*.001f,MatchYawWorldLimit(body_rate));
         float rate=!position_ready?0.0f:(vehicle_control.state==VEHICLE_DEPLOYED?
-            MatchYawCompensate(yaw_target_rate_mrad_s*.001f,match_body_rate()):MatchYawHomeRate(relative));
+            MatchYawCompensate(world,body_rate):MatchYawHomeRate(relative));
+        yaw_folded_hold=vehicle_control.state==VEHICLE_FOLDED?(position_ready?1U:2U):0U;
+        yaw_hold_relative=relative;
+        yaw_stability_debug.tick=now;yaw_stability_debug.folded=yaw_folded_hold;
+        yaw_stability_debug.world_valid=measured_world_valid;
+        yaw_stability_debug.requested_world=yaw_target_rate_mrad_s*.001f;
+        yaw_stability_debug.world_command=world;yaw_stability_debug.world_rate=measured_world;
+        yaw_stability_debug.body_rate=body_rate;yaw_stability_debug.relative_target=rate;
+        yaw_stability_debug.rate_residual=measured_world-(body_rate+DM_YAW_DIRECTION*yaw_velocity_rad_s);
+        yaw_stability_debug.fold_error=MatchYawWrap(relative);
+        yaw_stability_debug.torque_limit=yaw_folded_hold?YAW_FOLDED_TORQUE_LIMIT_NM:YAW_TORQUE_LIMIT_NM;
         chassis_body_rate_debug.world_target=yaw_target_rate_mrad_s*.001f;
         chassis_body_rate_debug.relative_target=rate;
         yaw_send_mit_velocity((int16_t)(rate*1000.0f));

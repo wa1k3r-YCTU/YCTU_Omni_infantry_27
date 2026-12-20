@@ -50,6 +50,78 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def hex_binary(path):
+    """Export a bounded BIN at the project's Flash base; validate HEX records."""
+    flash_base, flash_limit = 0x08000000, 0x08100000
+    base, segments, ended = 0, [], False
+    for line in path.read_text(encoding='ascii').splitlines():
+        if not line.strip():
+            continue
+        if not line.startswith(':') or ended:
+            raise RuntimeError('Invalid HEX record order: ' + str(path))
+        data = bytes.fromhex(line[1:])
+        if len(data) < 5 or len(data) != data[0] + 5 or sum(data) % 256:
+            raise RuntimeError('Invalid HEX length/checksum: ' + str(path))
+        kind, offset, payload = data[3], int.from_bytes(data[1:3], 'big'), data[4:-1]
+        if kind == 0:
+            address = base + offset
+            if not payload or address < flash_base or address + len(payload) > flash_limit:
+                raise RuntimeError('HEX outside STM32 Flash: ' + str(path))
+            segments.append((address, payload))
+        elif kind == 1 and not payload and offset == 0:
+            ended = True
+        elif kind in (2, 4) and len(payload) == 2 and offset == 0:
+            base = int.from_bytes(payload, 'big') << (4 if kind == 2 else 16)
+        elif kind in (3, 5) and len(payload) == 4 and offset == 0:
+            pass  # Execution address is not Flash payload.
+        else:
+            raise RuntimeError('Unsupported/malformed HEX record: ' + str(path))
+    if not ended or not segments or min(at for at, _ in segments) != flash_base:
+        raise RuntimeError('HEX must start at 0x08000000 and have EOF: ' + str(path))
+    end = max(at + len(payload) for at, payload in segments)
+    image = bytearray(b'\xff' * (end - flash_base))
+    written = bytearray(len(image))
+    for at, payload in segments:
+        offset = at - flash_base
+        for index, value in enumerate(payload, offset):
+            if written[index] and image[index] != value:
+                raise RuntimeError('Conflicting HEX records: ' + str(path))
+            image[index], written[index] = value, 1
+    return bytes(image)
+
+
+def export_firmware(record, run):
+    """Publish both boards together to one stable directory, after verification."""
+    stage, destination = run / 'flash-export', OUTPUT / 'firmware'
+    stage.mkdir()
+    record['export_dir'] = destination.relative_to(ROOT).as_posix()
+    for role in ROLES:
+        board = record['boards'][role]
+        archive = (ROOT / board['hex']).parent
+        for ext in ('hex', 'bin', 'axf', 'map'):
+            name = role + '.' + ext
+            source = archive / name
+            if digest(source) != board['sha256'][ext]:
+                raise RuntimeError('Build product changed before export: ' + name)
+            shutil.copy2(str(source), str(stage / name))
+            if digest(stage / name) != board['sha256'][ext]:
+                raise RuntimeError('Firmware export checksum mismatch: ' + name)
+        board['flash_hex'] = (destination / (role + '.hex')).relative_to(ROOT).as_posix()
+    (stage / 'manifest.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
+    (stage / 'README.txt').write_text(
+        'LATEST SUCCESSFUL PAIRED BUILD\n'
+        'gimbal = gimbal board; chassis = chassis board.\n'
+        'HEX: select directly in STM32CubeProgrammer (USB DFU) or SWD tools.\n'
+        'BIN: download address 0x08000000. AXF/MAP: debugger/symbol information.\n'
+        'Do not use full-chip erase: preserve gimbal mode memory in Sector11.\n'
+        'Build: .\\firmware.ps1 -Action Build\n'
+        'SWD: .\\firmware.ps1 -Action FlashGimbal / FlashChassis\n'
+        'Build ID: ' + record['run'] + '\n', encoding='utf-8')
+    if destination.exists():
+        raise RuntimeError('Firmware export destination unexpectedly exists.')
+    os.replace(str(stage), str(destination))
+
+
 def reusable(role, before):
     """Locate the latest successful snapshot, even after an interrupted build.
     Reuse only exact inputs and verified products; never use partial outputs.
@@ -118,6 +190,13 @@ def build_unlocked():
     CURRENT.write_text(json.dumps({'status': 'building'}, indent=2), encoding='utf-8')
     run = OUTPUT / ('run-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
     run.mkdir()
+    # Remove old files from the GUI's fixed selection path while building.
+    # Preserve them in this run instead of deleting historical firmware.
+    exports = OUTPUT / 'firmware'
+    if exports.exists():
+        if not exports.is_dir() or exports.is_symlink():
+            raise RuntimeError('Invalid firmware export directory: ' + str(exports))
+        os.replace(str(exports), str(run / 'previous-firmware'))
     firmware = run / 'firmware'
     firmware.mkdir()
     record = {'status': 'success', 'schema': 1, 'root': str(ROOT),
@@ -151,6 +230,9 @@ def build_unlocked():
             out = firmware / (role + '.' + ext)
             shutil.copy2(str(cached[ext]), str(out))
             hashes[ext] = hashlib.sha256(out.read_bytes()).hexdigest()
+        binary = firmware / (role + '.bin')
+        binary.write_bytes(hex_binary(firmware / (role + '.hex')))
+        hashes['bin'] = digest(binary)
         if role == 'gimbal':
             m = (firmware / 'gimbal.map').read_text(errors='replace')
             if not re.search(r'ER_IROM1 .*Max: 0x000a0000', m, re.I):
@@ -163,11 +245,13 @@ def build_unlocked():
     for role in ROLES:
         if inputs(role) != record['boards'][role]['inputs']:
             raise RuntimeError('Source changed during paired build; rebuild.')
+    export_firmware(record, run)
     (run / 'manifest.json').write_text(json.dumps(record, indent=2), encoding='utf-8')
     pending = OUTPUT / 'current.pending.json'
     pending.write_text(json.dumps(record, indent=2), encoding='utf-8')
     os.replace(str(pending), str(CURRENT))
     print('Build successful in {:.1f}s: build/current.json. No SWD or hardware actions.'.format(time.monotonic()-started), flush=True)
+    print('Firmware folder: ' + str(OUTPUT / 'firmware'), flush=True)
 
 
 def build():
@@ -206,7 +290,14 @@ def check(role):
         raise RuntimeError('Invalid firmware path.')
     if hashlib.sha256(path.read_bytes()).hexdigest() != board['sha256']['hex']:
         raise RuntimeError('Firmware SHA256 mismatch. Build again.')
-    print('Verified ' + role + ': source/config/libraries and HEX SHA256 match.', flush=True)
+    expected = OUTPUT / 'firmware' / (role + '.hex')
+    if (ROOT / board.get('flash_hex', '')).resolve() != expected.resolve():
+        raise RuntimeError('Fixed firmware export missing. Run Build again.')
+    for ext in ('hex', 'bin', 'axf', 'map'):
+        fixed = expected.with_suffix('.' + ext)
+        if not fixed.is_file() or digest(fixed) != board['sha256'].get(ext):
+            raise RuntimeError('Fixed firmware export changed/missing: ' + fixed.name + '. Build again.')
+    print('Verified ' + role + ': source/config/libraries and fixed firmware files SHA256 match.', flush=True)
 
 
 if __name__ == '__main__':

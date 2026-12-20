@@ -38,6 +38,7 @@ void PitchManualReceive(uint32_t now,const uint8_t data[8]);
 void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t generation);
 void PitchManualLog(void);
 void PitchManualRequireLevel(uint8_t required);
+void PitchManualRecoveryHold(uint8_t required);
 
 #ifdef PITCH_MANUAL_IMPLEMENTATION
 #include <string.h>
@@ -46,7 +47,10 @@ volatile PitchManualDebug pitch_manual_debug;
 volatile PitchManualTrace pitch_manual_trace;
 static volatile PitchManualFeedback pitch_manual_feedback;
 static uint8_t pitch_level_required;
+static uint8_t pitch_recovery_hold;
 void PitchManualRequireLevel(uint8_t required){pitch_level_required=required;}
+/* 升起态断电恢复：4340先到位，上端暂保持重新使能时的关节角，不抢先回水平。 */
+void PitchManualRecoveryHold(uint8_t required){pitch_recovery_hold=required;}
 
 void PitchManualReceive(uint32_t now,const uint8_t d[8])
 {
@@ -119,7 +123,7 @@ void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t gener
 {
     static PitchManualMath math;
     static uint32_t last_step,first_fc,last_fc,baseline,last_fd,last_generation,last_recovery;
-    static uint8_t phase,stop,last_action,last_level;
+    static uint8_t phase,stop,last_action,last_level,last_hold;
     uint32_t now=HAL_GetTick();if(now-last_step<4U)return;
     float dt=fminf(.020f,(now-last_step)*.001f);last_step=now;
     uint32_t irq=__get_PRIMASK();__disable_irq();
@@ -129,7 +133,7 @@ void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t gener
     uint8_t imu_ready=imu.valid && now-imu.tick<=20U;
     uint8_t allowed=active && (mode==VT03_MODE_N || mode==VT03_MODE_S);
     uint8_t action=PM_NONE;float torque=0;
-    if(pitch_level_required)stick=0;
+    if(pitch_level_required || pitch_recovery_hold)stick=0;
     if(!allowed) {phase=0;stop=PM_STOP_INPUT;math=(PitchManualMath){0};action=PM_FD;}
     else {
         if(last_generation!=generation) {
@@ -160,15 +164,27 @@ void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t gener
             else if(!imu_ready){phase=3;stop=PM_STOP_IMU;}
             else {
                 action=PM_TORQUE;
-                if(!math.initialized || (pitch_level_required && !last_level))
-                    PitchManualStart(&math,imu.tilt,imu.rate,fb.position);
-                torque=PitchManualMathStep(&math,PitchManualInputSpeed(stick),
-                                           imu.tilt,imu.rate,dt);
+                if(pitch_recovery_hold){
+                    /* 此阶段保持相对关节位置，使用电机速度，避免IMU水平环抵消连杆运动。
+                     * 单独坐标初始化，退出时清积分并重新从当前IMU姿态规划回水平。
+                     */
+                    if(!math.initialized || !last_hold){
+                        math=(PitchManualMath){0};math.initialized=1U;
+                        math.previous_position=math.position=math.position_target=fb.position;
+                        math.horizontal_goal=fb.position;math.rate_filtered=fb.velocity;
+                    }
+                    torque=PitchManualMathStep(&math,0.0f,fb.position,fb.velocity,dt);
+                }else{
+                    if(!math.initialized || last_hold || (pitch_level_required && !last_level))
+                        PitchManualStart(&math,imu.tilt,imu.rate,fb.position);
+                    torque=PitchManualMathStep(&math,PitchManualInputSpeed(stick),
+                                               imu.tilt,imu.rate,dt);
+                }
             }
         }
         if(phase==3){action=PM_FD;math=(PitchManualMath){0};torque=0;}
     }
-    last_generation=generation;last_level=pitch_level_required;
+    last_generation=generation;last_level=pitch_level_required;last_hold=pitch_recovery_hold;
     if(action!=PM_NONE && (action!=PM_FD || last_action!=PM_FD || now-last_fd>=20U)) {
         if(action==PM_FD)last_fd=now;
         if(!PitchManualSend(action,torque)) {
@@ -187,7 +203,8 @@ void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t gener
     pitch_manual_debug.stop=stop;pitch_manual_debug.rc_active=active;pitch_manual_debug.mode=mode;
     pitch_manual_debug.limits_calibrated=PITCH_MANUAL_LIMITS_CALIBRATED;
     pitch_manual_debug.angle_target=math.position_target;pitch_manual_debug.angle_actual=math.position;
-    pitch_manual_debug.gyro_rate=math.rate_filtered;pitch_manual_debug.imu_tilt=imu.tilt;
+    pitch_manual_debug.gyro_rate=pitch_recovery_hold?imu.rate:math.rate_filtered;
+    pitch_manual_debug.imu_tilt=imu.tilt;
     pitch_manual_debug.imu_tick=imu.tick;pitch_manual_debug.imu_count=imu.count;
     pitch_manual_debug.imu_valid=imu_ready;
     pitch_manual_debug.horizontal_encoder=PITCH_HORIZONTAL_ENCODER_RAD;
