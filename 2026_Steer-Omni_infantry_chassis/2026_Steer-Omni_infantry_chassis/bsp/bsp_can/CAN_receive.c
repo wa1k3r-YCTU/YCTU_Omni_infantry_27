@@ -4,6 +4,7 @@
 #include "chassis_debug_config.h"
 #include "match_yaw.h"
 #include "yaw_torque_control.h"
+#include "yaw_position_feedback.h"
 #include "chassis_imu_feedback.h"
 /* Rate source:0 unavailable,1 chassis gyro,2 wheel fallback. SI units. */
 typedef struct {
@@ -82,6 +83,9 @@ void CAN_get_loader_feedback(CAN_LoaderFeedback *out)
  Gimbal_controlTypeDef Gimbal_control_rx;
 static volatile CAN_YawDiagnostic yaw_diagnostic;
 volatile FrictionLinkDebug friction_link;
+/* Anchor once with p_m, then unwrap normal uint16 POS counts at feedback rate. */
+volatile YawPositionFeedback yaw_position_debug;
+ static volatile float yaw_raw_position_rad;
  static volatile float yaw_position_rad;
  static volatile float yaw_velocity_rad_s;
  static volatile uint8_t yaw_motor_status;
@@ -146,9 +150,15 @@ volatile FrictionLinkDebug friction_link;
 
 static void get_yaw_feedback(const uint8_t *data)
 {
+    uint32_t now=HAL_GetTick();
+    uint8_t status=data[0]>>4;
+    if(!yaw_feedback_seen || (uint32_t)(now-yaw_feedback_tick)>=CAN_YAW_TIMEOUT_MS ||
+       status!=yaw_motor_status)YawPositionInvalidate(&yaw_position_debug);
     uint16_t position = ((uint16_t)data[1] << 8) | data[2];
     uint16_t velocity = ((uint16_t)data[3] << 4) | (data[4] >> 4);
-    yaw_position_rad = position * (2.0f * DM4310_POSITION_MAX_RAD / 65535.0f) -
+    YawPositionObserve(&yaw_position_debug,now,position);
+    if(YawPositionFresh(&yaw_position_debug,now))yaw_position_rad=yaw_position_debug.single_rad;
+    yaw_raw_position_rad = position * (2.0f * DM4310_POSITION_MAX_RAD / 65535.0f) -
                        DM4310_POSITION_MAX_RAD;
     yaw_velocity_rad_s = velocity * (2.0f * DM4310_VELOCITY_MAX_RAD_S / 4095.0f) -
                          DM4310_VELOCITY_MAX_RAD_S;
@@ -166,11 +176,15 @@ static uint8_t yaw_feedback_fresh(void)
 
 uint8_t CAN_yaw_get_feedback(float *position_rad, float *velocity_rad_s)
 {
-    if (!yaw_feedback_fresh() || yaw_motor_status != 1U)
-        return 0U;
-    *position_rad = DM_YAW_DIRECTION * (yaw_position_rad - DM_YAW_ZERO_RAD);
-    *velocity_rad_s = DM_YAW_DIRECTION * yaw_velocity_rad_s;
-    return 1U;
+    uint32_t primask=__get_PRIMASK();__disable_irq();
+    uint8_t ready=yaw_feedback_fresh() && yaw_motor_status==1U &&
+        YawPositionFresh(&yaw_position_debug,HAL_GetTick());
+    if(ready){
+        *position_rad=DM_YAW_DIRECTION*MatchYawWrap(yaw_position_rad-DM_YAW_ZERO_RAD);
+        *velocity_rad_s=DM_YAW_DIRECTION*yaw_velocity_rad_s;
+    }
+    __set_PRIMASK(primask);
+    return ready;
 }
 
 //read supercap data 	
@@ -317,6 +331,12 @@ void HAL_CAN_RxFifo1MsgPendingCallback(CAN_HandleTypeDef *hcan)
     {				
 
         case DM_YAW_4310_MASTER_ID:
+            /* Register replies share Master ID but are NOT MIT status frames. */
+            if(YawPositionReceive(&yaw_position_debug,HAL_GetTick(),DM_YAW_4310_CAN_ID,rx_data)){
+                if(YawPositionFresh(&yaw_position_debug,HAL_GetTick()))
+                    yaw_position_rad=yaw_position_debug.single_rad;
+                break;
+            }
             if (rx_header.IDE == CAN_ID_STD && rx_header.RTR == CAN_RTR_DATA &&
                 rx_header.DLC == 8 && (rx_data[0] & 0x0FU) == DM_YAW_4310_CAN_ID)
                 get_yaw_feedback(rx_data);
@@ -703,6 +723,19 @@ static HAL_StatusTypeDef yaw_send_mode_command(uint8_t command)
     return yaw_send_frame(&hcan2, DM_YAW_4310_CAN_ID, data, sizeof(data));
 }
 
+/* Low-priority read-only position query, after each cycle's motor command. */
+static void yaw_service_position(uint32_t now)
+{
+    uint32_t primask=__get_PRIMASK();__disable_irq();
+    if(YawPositionQueryDue(&yaw_position_debug,now)){
+        uint8_t data[4]={DM_YAW_4310_CAN_ID,0U,0x33U,YAW_POSITION_REGISTER};
+        YawPositionBeginQuery(&yaw_position_debug,now);
+        if(yaw_send_frame(&hcan2,0x7FFU,data,4U)!=HAL_OK)
+            YawPositionTxFailed(&yaw_position_debug);
+    }
+    __set_PRIMASK(primask);
+}
+
 static void yaw_send_mit_velocity(int16_t rate_mrad_s)
 {
     uint32_t now=HAL_GetTick();
@@ -772,6 +805,9 @@ void CAN_service_yaw(void)
     fresh = yaw_feedback_fresh();
     feedback_tick = yaw_feedback_tick;
     motor_status = yaw_motor_status;
+    if(!fresh && yaw_position_debug.valid)YawPositionInvalidate(&yaw_position_debug);
+    uint8_t position_ready=YawPositionFresh(&yaw_position_debug,now);
+    float position_snapshot=yaw_position_rad;
     uint8_t peer_live=recovery_seen && now-recovery_tick<VEHICLE_STATE_TIMEOUT_MS;
     enabled_target = MATCH_YAW_CALIBRATED && peer_live && remote_control_active() &&
         (vehicle_control.state!=VEHICLE_DEPLOYED ||
@@ -779,9 +815,9 @@ void CAN_service_yaw(void)
     __set_PRIMASK(primask);
 
     uint8_t stopped=match_wheels_stopped();
-    float relative=DM_YAW_DIRECTION*(yaw_position_rad-DM_YAW_ZERO_RAD);
+    float relative=DM_YAW_DIRECTION*(position_snapshot-DM_YAW_ZERO_RAD);
     uint8_t flags=(fresh && motor_status==1U?1U:0U) | (MATCH_YAW_CALIBRATED?2U:0U) |
-        (fresh && fabsf(MatchYawWrap(relative))<=MATCH_YAW_HOME_TOL &&
+        (fresh && motor_status==1U && position_ready && fabsf(MatchYawWrap(relative))<=MATCH_YAW_HOME_TOL &&
          fabsf(yaw_velocity_rad_s)<=MATCH_YAW_SETTLE_RATE?4U:0U) | (stopped?8U:0U);
     uint8_t match_status[2]={1U,flags};yaw_send_frame(&hcan1,0x44EU,match_status,2U);
     if (fresh)
@@ -791,7 +827,7 @@ void CAN_service_yaw(void)
         yaw_send_frame(&hcan1, CAN_YAW_STATUS_ID, status, 3U);
     }
 
-    if(!enabled_target || !fresh || motor_status!=1U || yaw_enable_phase!=2U){
+    if(!enabled_target || !fresh || !position_ready || motor_status!=1U || yaw_enable_phase!=2U){
         yaw_torque_control=(YawTorqueControl){0};yaw_torque_tick=0U;
     }
     if (!enabled_target)
@@ -819,6 +855,7 @@ void CAN_service_yaw(void)
             yaw_diagnostic.stop_feedback_age = yaw_feedback_seen ?
                 now - feedback_tick : 0xFFFFFFFFU;
             disable_sent = (yaw_send_mode_command(0xFDU) == HAL_OK);
+            yaw_service_position(now);
             return;
         }
     }
@@ -827,13 +864,22 @@ void CAN_service_yaw(void)
               (int32_t)(feedback_tick - yaw_enable_first_tick) > 0)))
     {
         may_be_enabled = 1U;
+        uint8_t already_enabled=yaw_enable_phase==2U;
         yaw_enable_phase = 2U;
-        float relative=DM_YAW_DIRECTION*(yaw_position_rad-DM_YAW_ZERO_RAD);
-        float rate=vehicle_control.state==VEHICLE_DEPLOYED?
-            MatchYawCompensate(yaw_target_rate_mrad_s*.001f,match_body_rate()):MatchYawHomeRate(relative);
+        /* Before initial anchoring, give the read request its own TX slot. */
+        if(!position_ready && already_enabled && YawPositionQueryDue(&yaw_position_debug,now)){
+            chassis_body_rate_debug.world_target=0.0f;
+            chassis_body_rate_debug.relative_target=0.0f;
+            yaw_service_position(now);
+            return;
+        }
+        float relative=DM_YAW_DIRECTION*(position_snapshot-DM_YAW_ZERO_RAD);
+        float rate=!position_ready?0.0f:(vehicle_control.state==VEHICLE_DEPLOYED?
+            MatchYawCompensate(yaw_target_rate_mrad_s*.001f,match_body_rate()):MatchYawHomeRate(relative));
         chassis_body_rate_debug.world_target=yaw_target_rate_mrad_s*.001f;
         chassis_body_rate_debug.relative_target=rate;
         yaw_send_mit_velocity((int16_t)(rate*1000.0f));
+        yaw_service_position(now);
         return;
     }
     else if ((yaw_enable_phase == 0U || !fresh || motor_status == 0U) &&
@@ -849,6 +895,7 @@ void CAN_service_yaw(void)
             }
             disable_sent = 0U;
             enable_tick = now;
+            yaw_service_position(now);
             return;
         }
     }
@@ -859,6 +906,7 @@ void CAN_service_yaw(void)
         yaw_send_mode_command(0xFDU);
         disable_sent = 0U;
     }
+    yaw_service_position(now);
 }
 
 
@@ -900,6 +948,7 @@ void CAN_get_yaw_diagnostic(CAN_YawDiagnostic *output)
     else if (!output->feedback_fresh) output->wait_reason = 6U;
     else if (output->motor_status > 1U) output->wait_reason = 4U;
     else if (output->motor_status == 0U) output->wait_reason = 5U;
+    else if (!YawPositionFresh(&yaw_position_debug,output->now)) output->wait_reason = 8U;
     else output->wait_reason = 0U;
     __set_PRIMASK(primask);
 }

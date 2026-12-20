@@ -52,6 +52,7 @@ uint8_t CAN_wheel_feedback_mask(void);
 #define DM_YAW_DIRECTION            1.0f
 #define DM_YAW_ZERO_RAD             MATCH_YAW_FOLD_RAD
 
+/* Fresh motor status AND exact 0x50 position; angle is physical single-turn relative to fold. */
 uint8_t CAN_yaw_get_feedback(float *position_rad, float *velocity_rad_s);
 void CAN_service_yaw(void);
 void CAN_service_vehicle(void);

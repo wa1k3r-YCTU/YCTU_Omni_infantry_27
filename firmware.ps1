@@ -25,6 +25,6 @@ Write-Host "Flashing $role. Connect SWD to the correct board, keep VT03 at C and
 Push-Location -LiteralPath (Split-Path -Parent $hex)
 try {
     $filename = Split-Path -Leaf $hex
-    & 'C:\msys64\mingw64\bin\openocd.exe' -s 'C:/msys64/mingw64/share/openocd/scripts' -f interface/cmsis-dap.cfg -c 'adapter serial 507874000624' -c 'transport select swd' -f target/stm32f4x.cfg -c 'adapter speed 50' -c "program $filename verify reset exit"
+    & 'C:\msys64\mingw64\bin\openocd.exe' -s 'C:/msys64/mingw64/share/openocd/scripts' -f interface/cmsis-dap.cfg -c 'adapter serial 507874001040' -c 'transport select swd' -f target/stm32f4x.cfg -c 'adapter speed 50' -c "program $filename verify reset exit"
     if ($LASTEXITCODE -ne 0) { throw 'Flash/verify failed.' }
 } finally { Pop-Location }
