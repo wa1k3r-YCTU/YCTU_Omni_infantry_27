@@ -91,9 +91,9 @@ void CHASSIS_TASK(void const * argument)
         Chassis_PidCal();  
         ChassisOptimizationStep(chassis_debug.dt_s);
         //chassis_power_control();      
+        CAN_service_yaw(); /* Give the due Yaw command first access to CAN2. */
         Chassis_Cmd();
         CAN_service_vehicle();
-        CAN_service_yaw();
            
         osDelay(1);
     }
@@ -313,9 +313,14 @@ void Chassis_PidCal(void)
 
 void Chassis_Cmd(void)
 {
-    if (remote_control_active() && Comm_Info.Chassis_Mode != Chassis_OFF)
+    static uint32_t last_send;
+    uint32_t now=HAL_GetTick();
+    if (remote_control_active() && Comm_Info.Chassis_Mode != Chassis_OFF) {
+        if(now-last_send<CHASSIS_MOTOR_TX_PERIOD_MS)return;
+        last_send=now;
         CAN_cmd_omni(chassis_debug.applied_current[0], chassis_debug.applied_current[1],
                      chassis_debug.applied_current[2], chassis_debug.applied_current[3]);
+    }
     else
     {
         Clear_Chassis_PID();

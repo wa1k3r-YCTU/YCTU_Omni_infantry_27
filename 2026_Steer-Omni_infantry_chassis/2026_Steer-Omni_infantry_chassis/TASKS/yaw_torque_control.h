@@ -25,9 +25,12 @@ static inline float YawFoldedHoldStep(YawTorqueControl *s,float relative,float m
  float a=dt*YAW_RATE_FILTER_RAD_S/(1.0f+dt*YAW_RATE_FILTER_RAD_S);
  s->rate+=a*(measured-s->rate);
  float error=atan2f(sinf(relative),cosf(relative));
- s->integral=0.0f;
- s->torque=YawTorqueClamp(-YAW_FOLDED_HOLD_KP_NM_PER_RAD*error-
-     YAW_FOLDED_HOLD_KD_NM_PER_RAD_S*s->rate,YAW_FOLDED_TORQUE_LIMIT_NM);
+ float delta=-YAW_FOLDED_HOLD_KI_NM_PER_RAD_S*error*dt;
+ float candidate=YawTorqueClamp(s->integral+delta,YAW_FOLDED_INTEGRAL_LIMIT_NM);
+ float pd=-YAW_FOLDED_HOLD_KP_NM_PER_RAD*error-YAW_FOLDED_HOLD_KD_NM_PER_RAD_S*s->rate;
+ if(!((pd+candidate>YAW_FOLDED_TORQUE_LIMIT_NM && delta>0.0f) ||
+      (pd+candidate<-YAW_FOLDED_TORQUE_LIMIT_NM && delta<0.0f)))s->integral=candidate;
+ s->torque=YawTorqueClamp(pd+s->integral,YAW_FOLDED_TORQUE_LIMIT_NM);
  return s->torque;
 }
 #endif

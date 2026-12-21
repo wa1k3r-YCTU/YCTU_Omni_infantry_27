@@ -96,7 +96,7 @@ void Yaw_Diagnostic_Service(void)
     static uint32_t last_print;
     static uint8_t banner_sent;
     static CAN_YawDiagnostic d;
-    static char text[2048];
+    static char text[2560];
     static const char *const reasons[] = {
         "ENABLED", "RC_STOP", "TARGET_STOP", "NO_FEEDBACK", "MOTOR_FAULT", "WAIT_ENABLE", "WAIT_FEEDBACK", "FOLDED_STOP"
     };
@@ -127,6 +127,7 @@ void Yaw_Diagnostic_Service(void)
         "[TX] query=%lu/%lu enable=%lu/%lu disable=%lu/%lu mit=%lu/%lu last=%lu\r\n"
         "[BUS] ESR=0x%08lX TEC=%lu REC=%lu LEC=%lu BOFF=%lu pending=%lu HAL=0x%08lX\r\n"
         "[STOP] phase=%lu reason=%lu fb_age=%lu periodic_deferred=%lu\r\n"
+        "[STOP_LATCH] count=%lu tick=%lu rc_age=%lu peer_age=%lu target_age=%lu status=%lu state=%lu crc=%lu frag=%lu ESR1=%08lX ESR2=%08lX mit=%lu/%lu max_gap=%lu\r\n"
         "[RC] valid=%lu crc=%lu fragments=%lu [RX13] %02X %02X %02X %02X %02X %02X %02X %02X\r\n",
         (long)(chassis_debug.body_vx_mps*1000.0f),(long)(chassis_debug.body_right_mps*1000.0f),
         (long)(chassis_debug.body_spin_radps*1000.0f),
@@ -162,6 +163,11 @@ void Yaw_Diagnostic_Service(void)
         (unsigned long)((d.esr >> 2) & 1U), (unsigned long)d.pending, (unsigned long)d.hal_error,
         (unsigned long)d.phase, (unsigned long)d.stop_reason,
         (unsigned long)d.stop_feedback_age, (unsigned long)d.periodic_deferred,
+        (unsigned long)d.stop_count,(unsigned long)d.stop_tick,(unsigned long)d.stop_rc_age,
+        (unsigned long)d.stop_peer_age,(unsigned long)d.stop_target_age,(unsigned long)d.stop_status,
+        (unsigned long)d.stop_state,(unsigned long)d.stop_crc,(unsigned long)d.stop_fragments,
+        (unsigned long)d.stop_can1_esr,(unsigned long)d.stop_can2_esr,
+        (unsigned long)d.stop_tx_ok,(unsigned long)d.stop_tx_fail,(unsigned long)d.max_service_gap,
         (unsigned long)d.rc_valid_count, (unsigned long)d.rc_crc_errors,
         (unsigned long)d.rc_fragment_errors,
         d.feedback_data[0], d.feedback_data[1], d.feedback_data[2], d.feedback_data[3],

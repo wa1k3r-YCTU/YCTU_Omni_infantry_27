@@ -123,7 +123,7 @@ void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t gener
 {
     static PitchManualMath math;
     static uint32_t last_step,first_fc,last_fc,baseline,last_fd,last_generation,last_recovery;
-    static uint8_t phase,stop,last_action,last_level,last_hold;
+    static uint8_t phase,stop,last_action,last_level,last_hold,tx_deferred;
     uint32_t now=HAL_GetTick();if(now-last_step<4U)return;
     float dt=fminf(.020f,(now-last_step)*.001f);last_step=now;
     uint32_t irq=__get_PRIMASK();__disable_irq();
@@ -177,8 +177,9 @@ void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t gener
                 }else{
                     if(!math.initialized || last_hold || (pitch_level_required && !last_level))
                         PitchManualStart(&math,imu.tilt,imu.rate,fb.position);
-                    torque=PitchManualMathStep(&math,PitchManualInputSpeed(stick),
-                                               imu.tilt,imu.rate,dt);
+                    torque=PitchManualMathStepMode(&math,mode==VT03_MODE_S?
+                        (float)stick*(PITCH_MOUSE_RATE_RAD_S/660.0f):PitchManualInputSpeed(stick),
+                        imu.tilt,imu.rate,dt,(uint8_t)(mode==VT03_MODE_S && !pitch_level_required));
                 }
             }
         }
@@ -188,8 +189,10 @@ void PitchManualService(uint8_t active,uint8_t mode,int16_t stick,uint32_t gener
     if(action!=PM_NONE && (action!=PM_FD || last_action!=PM_FD || now-last_fd>=20U)) {
         if(action==PM_FD)last_fd=now;
         if(!PitchManualSend(action,torque)) {
-            phase=3;stop=PM_STOP_TX;math=(PitchManualMath){0};torque=0;action=PM_FD;
-        }
+            if(action==PM_TORQUE && ++tx_deferred<MOTOR_TX_MAX_DEFERRED_CYCLES){
+                action=PM_NONE; /* Preserve the loop through a single mailbox collision. */
+            }else{phase=3;stop=PM_STOP_TX;math=(PitchManualMath){0};torque=0;action=PM_FD;}
+        }else tx_deferred=0U;
     }
     last_action=action;
     pitch_manual_debug.magic=0x504D0024U;pitch_manual_debug.tick=now;

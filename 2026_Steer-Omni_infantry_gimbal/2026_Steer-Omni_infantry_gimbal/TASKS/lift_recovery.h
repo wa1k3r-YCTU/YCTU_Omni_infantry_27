@@ -39,7 +39,8 @@ static float match_hold_position;
 static uint8_t match_hold_captured,match_was_moving;
 /* 仅升起态启动/电机掉电恢复使用：下端到位 -> 上端回水平 -> 恢复整车控制。 */
 static uint8_t lift_restore_deployed,lift_restore_lower_ready,lift_restore_level_stable;
-static uint32_t lift_restore_level_tick;
+static uint32_t lift_restore_level_tick,lift_restore_window_tick;
+static uint8_t lift_restore_window_pending;
 
 uint8_t LiftRecoveryRequested(void){return lift_requested;}
 
@@ -77,7 +78,7 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
         pitch.feedback_count && now-pitch.feedback_tick<100U && now-pitch.imu_tick<=20U;
     if(!lift_requested || !feedback || !upper) {
         if(lift_desired==VEHICLE_DEPLOYED)lift_restore_deployed=1U;
-        lift_restore_lower_ready=lift_restore_level_stable=0U;
+        lift_restore_lower_ready=lift_restore_level_stable=lift_restore_window_pending=0U;
         lift_recovering=1U;lift_arriving=0U;lift_position=(LiftPositionControl){0};
         lift_pitch_unlocked=lift_pitch_arriving=0U;
         match_sequence=(MatchSequence){0};match_hold_captured=0U;
@@ -90,7 +91,8 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     uint8_t move_ready=1U;
     if(lift_recovering){
         move_ready=MatchSequenceStep(&match_sequence,now,(uint8_t)lift_desired,
-            lift_requested && feedback && upper,CAN_match_yaw_ready(),CAN_match_body_stopped(),
+            lift_requested && feedback && upper,
+            lift_restore_deployed || CAN_match_yaw_ready(),CAN_match_body_stopped(),
             lift_restore_deployed ||
             (fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD && fabsf(pitch.gyro_rate)<=LIFT_LEVEL_ARRIVAL_RATE));
     }else match_sequence.stage=MATCH_READY;
@@ -113,11 +115,21 @@ void LiftRecoveryService(uint8_t active,uint8_t mode,uint8_t right,uint8_t b,uin
     if(lift_recovering && !arrival_blockers) {
         if(!lift_arriving){lift_arriving=1U;lift_arrival_tick=now;}
         if(now-lift_arrival_tick>=LIFT_ARRIVAL_DWELL_MS){
-            if(lift_restore_deployed)lift_restore_lower_ready=1U;
+            if(lift_restore_deployed){ /* World-level release uses its own +/-5deg window below. */ }
             else if(lift_desired==VEHICLE_DEPLOYED || fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD)
                 lift_recovering=0U;
         }
     } else lift_arriving=0U;
+    /* Recovery never homes Yaw. Only the actual lower-joint angle opens the
+       world-level loop, even if the link fell behind, in front, or beyond fold. */
+    if(lift_restore_deployed && !lift_restore_lower_ready){
+        uint8_t in_window=move_ready && feedback && upper &&
+            fabsf(fb.position-LIFT_RESTORE_LEVEL_CENTER_RAD)<=LIFT_RESTORE_LEVEL_WINDOW_RAD;
+        if(in_window){
+            if(!lift_restore_window_pending){lift_restore_window_pending=1U;lift_restore_window_tick=now;}
+            if(now-lift_restore_window_tick>=LIFT_RESTORE_LEVEL_DWELL_MS)lift_restore_lower_ready=1U;
+        }else lift_restore_window_pending=0U;
+    }
     if(lift_restore_deployed && lift_restore_lower_ready){
         uint8_t level_ready=move_ready && !arrival_blockers && upper && !pitch.homing &&
             fabsf(level_error)<=LIFT_LEVEL_ARRIVAL_RAD && fabsf(pitch.gyro_rate)<=LIFT_LEVEL_ARRIVAL_RATE;
@@ -198,11 +210,14 @@ void LiftRecoverySendState(void)
     if(now-last<20U && last_state==lift_recovery_debug.state)return;
     CAN_TxHeaderTypeDef h={0};uint32_t box;
     uint32_t irq=__get_PRIMASK();__disable_irq();
-    LiftRecoveryDebug snapshot=lift_recovery_debug;__set_PRIMASK(irq);
+    LiftRecoveryDebug snapshot=lift_recovery_debug;
+    uint8_t restore_flags=lift_restore_deployed?VEHICLE_RECOVERY_LOWER_FIRST:0U;
+    __set_PRIMASK(irq);
     uint8_t state=snapshot.magic==0x4C520026U?(uint8_t)snapshot.state:VEHICLE_FAULT;
-    uint8_t d[4]={VEHICLE_RECOVERY_PROTOCOL_VERSION,state,
-        (uint8_t)snapshot.desired,(uint8_t)snapshot.memory_error};
-    h.StdId=CAN_VEHICLE_RECOVERY_ID;h.IDE=CAN_ID_STD;h.RTR=CAN_RTR_DATA;h.DLC=4U;
+    uint8_t d[5]={VEHICLE_RECOVERY_PROTOCOL_VERSION,state,
+        (uint8_t)snapshot.desired,(uint8_t)snapshot.memory_error,
+        (uint8_t)(state==VEHICLE_RISING?restore_flags:0U)};
+    h.StdId=CAN_VEHICLE_RECOVERY_ID;h.IDE=CAN_ID_STD;h.RTR=CAN_RTR_DATA;h.DLC=5U;
     irq=__get_PRIMASK();__disable_irq();
     if(HAL_CAN_AddTxMessage(&hcan1,&h,d,&box)==HAL_OK){last=now;last_state=snapshot.state;++lift_recovery_debug.tx_ok;}
     else ++lift_recovery_debug.tx_fail;

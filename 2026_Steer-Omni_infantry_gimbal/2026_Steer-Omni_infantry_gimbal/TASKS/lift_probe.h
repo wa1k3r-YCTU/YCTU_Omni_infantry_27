@@ -146,7 +146,7 @@ static uint8_t LiftProbeSend(uint8_t action,uint8_t query_index)
 void LiftProbeService(uint8_t active,uint8_t mode,uint8_t right_held)
 {
     static uint32_t last_step,last_query,last_fc,last_zero,last_fd,first_fc,baseline;
-    static uint8_t query_index,phase,last_requested;
+    static uint8_t query_index,phase,last_requested,tx_deferred;
     static uint32_t last_motor_feedback_count,last_motor_feedback_tick;
     uint32_t now=HAL_GetTick();if(now-last_step<4U)return;last_step=now;
     uint32_t irq=__get_PRIMASK();__disable_irq();
@@ -179,7 +179,7 @@ void LiftProbeService(uint8_t active,uint8_t mode,uint8_t right_held)
     else if(!seen)reason=LP_CONFIG_MISSING;
     else if(!config)reason=LP_CONFIG_MISMATCH;
     else if(fresh && d.status>1U)reason=LP_DRIVER_FAULT;
-    if(!requested || reason!=LP_OK)phase=LP_IDLE;
+    if(!requested || reason!=LP_OK){phase=LP_IDLE;tx_deferred=0U;}
     if(requested && !last_requested)phase=LP_IDLE;
     if(requested && reason==LP_OK) {
         if(phase==LP_IDLE || phase==LP_STOPPED) {
@@ -201,7 +201,9 @@ void LiftProbeService(uint8_t active,uint8_t mode,uint8_t right_held)
         if(phase==LP_ENABLED) {
             if(!fresh || d.status!=1U){reason=LP_FEEDBACK_LOST;phase=LP_STOPPED;}
             else if(now-last_zero>=4U) {
-                if(!LiftProbeSend(LP_TORQUE,0)){reason=LP_TX_FAILED;phase=LP_STOPPED;}
+                if(!LiftProbeSend(LP_TORQUE,0)){
+                    if(++tx_deferred>=MOTOR_TX_MAX_DEFERRED_CYCLES){reason=LP_TX_FAILED;phase=LP_STOPPED;}
+                }else tx_deferred=0U;
                 last_zero=now;
             }
         }

@@ -20,6 +20,10 @@ typedef struct
     uint8_t feedback_seen, feedback_fresh, motor_status;
     uint8_t target_enabled, target_fresh, wait_reason;
     int16_t target_rate_mrad_s;
+    /* Sticky stop snapshot: not overwritten when commands resume. SWD/UART read-only. */
+    uint32_t stop_tick,stop_count,stop_rc_age,stop_peer_age,stop_target_age;
+    uint32_t stop_status,stop_state,stop_phase,stop_crc,stop_fragments;
+    uint32_t stop_can1_esr,stop_can2_esr,stop_tx_ok,stop_tx_fail,max_service_gap;
 } CAN_YawDiagnostic;
 void CAN_get_yaw_diagnostic(CAN_YawDiagnostic *output);
 

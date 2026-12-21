@@ -52,8 +52,8 @@ static inline float PitchManualInputSpeed(int16_t stick)
 
 /* position is the verified IMU gravity tilt; velocity is robot-frame gyro Y.
    First enable captures the current pose, never assumes that pose is level. */
-static inline float PitchManualMathStep(PitchManualMath *s,float requested,
-                                       float position,float velocity,float dt)
+static inline float PitchManualMathStepMode(PitchManualMath *s,float requested,
+                                       float position,float velocity,float dt,uint8_t mouse)
 {
     dt=fminf(.020f,fmaxf(0.0f,dt));
     if(!s->initialized) {
@@ -63,7 +63,7 @@ static inline float PitchManualMathStep(PitchManualMath *s,float requested,
         s->position+=PitchManualWrap(position-s->previous_position);
         s->previous_position=position;
     }
-    requested=PitchManualClamp(requested,PITCH_MANUAL_RC_SPEED);
+    requested=PitchManualClamp(requested,mouse?PITCH_MOUSE_RATE_RAD_S:PITCH_MANUAL_RC_SPEED);
     /* Any deliberate stick input takes over; neutral automatically returns
        along a bounded trajectory rather than applying a position step. */
     if(requested!=0.0f)s->homing=0U;
@@ -81,7 +81,7 @@ static inline float PitchManualMathStep(PitchManualMath *s,float requested,
         s->command_velocity=0.0f;
         if(u>=1.0f) {s->position_target=s->horizontal_goal;s->homing=0U;}
     } else {
-        s->command_velocity+=PitchManualClamp(requested-s->command_velocity,PITCH_MANUAL_ACCEL*dt);
+        s->command_velocity+=PitchManualClamp(requested-s->command_velocity,(mouse?PITCH_MOUSE_ACCEL:PITCH_MANUAL_ACCEL)*dt);
         /* Manual trajectory retains the user's acceleration and anti-windup. */
         float increment=s->command_velocity*dt;
         float error=s->position_target-s->position;
@@ -97,13 +97,14 @@ static inline float PitchManualMathStep(PitchManualMath *s,float requested,
        (s->position_target<=low && s->command_velocity<0))s->command_velocity=0;
 #endif
     float error=s->position_target-s->position;
-    s->velocity_target=PitchManualClamp(PITCH_MANUAL_ANGLE_KP*error,
+    s->velocity_target=PitchManualClamp((mouse?PITCH_MOUSE_ANGLE_KP:PITCH_MANUAL_ANGLE_KP)*error+
+                                       (mouse?PITCH_MOUSE_RATE_FEEDFORWARD*s->command_velocity:0.0f),
                                        PITCH_MANUAL_CORRECTION_SPEED);
     float alpha=dt*PITCH_MANUAL_RATE_FILTER_RAD_S/(1.0f+dt*PITCH_MANUAL_RATE_FILTER_RAD_S);
     s->rate_filtered+=alpha*(velocity-s->rate_filtered);
     float speed_error=s->velocity_target-s->rate_filtered;
-    float proportional=PITCH_MANUAL_SPEED_KP*speed_error;
-    float delta=PITCH_MANUAL_SPEED_KI*speed_error*dt;
+    float proportional=(mouse?PITCH_MOUSE_SPEED_KP:PITCH_MANUAL_SPEED_KP)*speed_error;
+    float delta=(mouse?PITCH_MOUSE_SPEED_KI:PITCH_MANUAL_SPEED_KI)*speed_error*dt;
     float candidate=PitchManualClamp(s->integral_nm+delta,PITCH_MANUAL_TORQUE_LIMIT);
     float total=proportional+candidate;
     s->limited=fabsf(total)>PITCH_MANUAL_TORQUE_LIMIT;
@@ -113,4 +114,7 @@ static inline float PitchManualMathStep(PitchManualMath *s,float requested,
     s->command_ff_nm=0.0f;s->torque_raw=proportional+s->integral_nm;
     return PitchManualClamp(s->torque_raw,PITCH_MANUAL_TORQUE_LIMIT);
 }
+static inline float PitchManualMathStep(PitchManualMath *s,float requested,
+                                       float position,float velocity,float dt)
+{return PitchManualMathStepMode(s,requested,position,velocity,dt,0U);}
 #endif

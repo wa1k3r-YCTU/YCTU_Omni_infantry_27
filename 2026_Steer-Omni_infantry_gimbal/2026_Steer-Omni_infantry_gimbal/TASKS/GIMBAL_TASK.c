@@ -77,6 +77,7 @@ void FrictionService(void)
     static uint8_t initialized;
     static uint32_t status_tick;
     static uint16_t last_token;
+    static FrictionBoostControl boost[2];
     CAN_FrictionFeedback feedback;
     uint32_t now=HAL_GetTick(),age;
     uint16_t token;uint8_t mode;
@@ -95,6 +96,7 @@ void FrictionService(void)
     friction_debug.tick=now;friction_debug.age_ms=age;
     friction_debug.token=token;friction_debug.mode=mode;
     friction_debug.enabled=enabled;friction_debug.fresh_mask=feedback.fresh_mask;
+    friction_debug.boost_mask=friction_debug.boost_fault_mask=0U;
     for(unsigned i=0;i<2U;++i) {
         friction_debug.rpm[i]=feedback.rpm[i];friction_debug.current[i]=feedback.current[i];
         friction_debug.feedback_count[i]=feedback.count[i];friction_debug.feedback_age_ms[i]=feedback.age_ms[i];
@@ -108,6 +110,19 @@ void FrictionService(void)
             PID_clear(&M3508_speedPID[i]);PID_clear(&friction_current_pid[i]);
             friction_debug.speed_current[i]=friction_debug.command_current[i]=0.0f;
         }
+        friction_debug.command_current[i]=FrictionBoostStep(&boost[i],now,enabled,
+            (uint8_t)(feedback.fresh_mask==3U),friction_debug.target_rpm[i],feedback.rpm[i],
+            friction_debug.command_current[i]);
+        if(boost[i].boosting)friction_debug.boost_mask|=1U<<i;
+        if(boost[i].fault)friction_debug.boost_fault_mask|=1U<<i;
+        friction_debug.boost_attempts[i]=boost[i].attempts;
+        friction_debug.acceleration_rpm_s[i]=boost[i].acceleration;
+    }
+    if(friction_debug.boost_fault_mask){
+        friction_debug.enabled=0U;friction_debug.boost_mask=0U;
+        for(unsigned i=0;i<2U;++i){friction_debug.command_current[i]=0.0f;
+            boost[i].boosting=0U;boost[i].fault=1U;}
+        friction_debug.boost_fault_mask=3U;
     }
     FrictionUpdateReady(&friction_debug,now);
     CAN_cmd_gimbal_shoot(friction_debug.command_current[0],friction_debug.command_current[1]);
@@ -170,11 +185,11 @@ void GIMBAL_TASK(void const * argument)
         }
         if(pitch_mouse_frame!=task_rc.frame_id){
             int32_t delta=(int32_t)(task_rc.mouse_total_y-pitch_mouse_total);
-            float speed=task_rc.frame_dt_ms?(float)delta*0.05f*1000.0f/task_rc.frame_dt_ms:0;
-            pitch_mouse_stick=(int16_t)PitchManualClamp(speed*(660.0f/60.0f),660.0f);
+            float speed=task_rc.frame_dt_ms?(float)delta*PITCH_MOUSE_DEG_PER_COUNT*1000.0f/task_rc.frame_dt_ms:0;
+            pitch_mouse_stick=(int16_t)PitchManualClamp(speed*(660.0f/(PITCH_MOUSE_RATE_RAD_S*57.2957795131f)),660.0f);
             pitch_mouse_total=task_rc.mouse_total_y;pitch_mouse_frame=task_rc.frame_id;pitch_mouse_tick=now;
         }
-        if(now-pitch_mouse_tick>=30U)pitch_mouse_stick=0;
+        if(now-pitch_mouse_tick>=CONTROL_MOUSE_TIMEOUT_MS)pitch_mouse_stick=0;
         PitchManualService(task_rc.active,task_rc.mode,task_rc.mode==VT03_MODE_N?task_rc.rc.ch[3]:pitch_mouse_stick,task_rc.generation);
         LiftProbeService(task_rc.active,task_rc.mode,LiftRecoveryRequested());
         if (task_rc.active && CAN_vehicle_deployed())
@@ -198,11 +213,11 @@ void GIMBAL_TASK(void const * argument)
         }
         if(yaw_mouse_frame!=task_rc.frame_id){
             int32_t delta=(int32_t)(task_rc.mouse_total_x-mouse_total);
-            yaw_mouse_rate=task_rc.frame_dt_ms?-(float)delta*.05f*.01745329251994f*
+            yaw_mouse_rate=task_rc.frame_dt_ms?-(float)delta*YAW_MOUSE_DEG_PER_COUNT*.01745329251994f*
                 1000.0f/task_rc.frame_dt_ms:0.0f;
             mouse_total=task_rc.mouse_total_x;yaw_mouse_frame=task_rc.frame_id;yaw_mouse_tick=now;
         }
-        if((uint32_t)(now-yaw_mouse_tick)>=30U)yaw_mouse_rate=0.0f;
+        if((uint32_t)(now-yaw_mouse_tick)>=CONTROL_MOUSE_TIMEOUT_MS)yaw_mouse_rate=0.0f;
         /* Do not recapture heading when spin starts/stops, or when the stick centers. */
         switch(current_mode)
         {
@@ -213,6 +228,7 @@ void GIMBAL_TASK(void const * argument)
                     int16_t stick=task_rc.mode==VT03_MODE_N?ControlStick(task_rc.rc.ch[2]):0;
                     yaw_stick_feedforward=task_rc.mode==VT03_MODE_N?
                         -(float)stick*(YAW_MANUAL_RATE_RAD_S/660.0f):yaw_mouse_rate;
+                    yaw_world_control.angle_kp=task_rc.mode==VT03_MODE_S?YAW_MOUSE_ANGLE_KP:YAW_WORLD_ANGLE_KP;
                     YawWorldStep(&yaw_world_control,1U,yaw_heading,yaw_stick_feedforward,
                         CAN_yaw_body_rate_rad_s(),dt);
                     angleset=yaw_world_control.target*57.2957795131f;

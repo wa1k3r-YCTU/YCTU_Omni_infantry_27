@@ -13,7 +13,7 @@
 #define PITCH_MANUAL_RC_SPEED (60.0f*0.01745329251994f) // 满杆目标角速度60度/秒，调大手动更快
 #define PITCH_MANUAL_CORRECTION_SPEED (270.0f*0.01745329251994f) // 跟踪纠偏速度上限270度/秒
 #define PITCH_MANUAL_ACCEL (90.0f*0.01745329251994f) // 杆量加减速90度/秒平方，调大更跟手
-#define PITCH_MANUAL_TORQUE_LIMIT 3.00f // 软件输出峰值N·m；不改变电机协议换算量程
+#define PITCH_MANUAL_TORQUE_LIMIT 3.50f // 4310P手册额定3.5Nm，按额定扭矩限幅；协议TMAX仍为10
 #define PITCH_MANUAL_RATE_FILTER_RAD_S 94.2477796077f // 15Hz低通；调小更平滑但延迟增加
 #define PITCH_MANUAL_LIMITS_CALIBRATED 1U
 #define PITCH_MANUAL_MIN_RAD (-0.6754813790f) // 世界俯仰软件端点rad（已按用户姿态只读标定）
@@ -26,7 +26,7 @@
 #define PITCH_HORIZONTAL_RETURN_TIME_S 1.00f // 秒；目标轨迹时长不保证负载实际到位时间
 #define PITCH_HORIZONTAL_ARRIVAL_RAD (0.01f*0.01745329251994f)
 
-/* ===== 4340P升降：运动PID、到位保持PD、7N·m上限、1秒目标轨迹；到位角阈值不是目标误差补偿。 ===== */
+/* ===== 4340P升降：运动PID、到位保持PD、9N·m额定扭矩上限、1秒目标轨迹；到位角阈值不是目标误差补偿。 ===== */
 #define LIFT_FOLDED_RAD 0.7337684631347656f
 #define LIFT_DEPLOYED_RAD (-0.8875026702880859f)
 #define LIFT_RETURN_TIME_S 1.0f // 秒；目标轨迹时长不保证负载实际到位时间
@@ -34,7 +34,7 @@
 #define LIFT_SPEED_KP 1.50f // 比例：调大响应/刚度增强，过大易过冲或抖动
 #define LIFT_SPEED_KI 0.10f // 积分：补稳态负载，过大累积易回摆
 #define LIFT_CORRECTION_SPEED (270.0f*0.01745329251994f)
-#define LIFT_TORQUE_LIMIT_NM 7.0f // 软件输出峰值N·m；不改变电机协议换算量程
+#define LIFT_TORQUE_LIMIT_NM 9.0f // 4340P手册额定9Nm，按额定扭矩限幅；发送按实际读回TMAX编码
 #define LIFT_RATE_FILTER 94.2477796077f
 #define LIFT_ARRIVAL_RAD (10.0f*0.01745329251994f)
 #define LIFT_ARRIVAL_RATE (2.0f*0.01745329251994f)
@@ -140,12 +140,12 @@
 #define YAW_WORLD_ANGLE_KP 3.0f // 单位1/s，角度误差先转rad再乘P
 #define YAW_SPEED_KP 0.85f // 速度误差rad/s转N·m
 #define YAW_SPEED_KI 0.10f // 积分N·m/(rad/s·s)，补摩擦与偏载
-#define YAW_TORQUE_LIMIT_NM 3.0f // Yaw与Pitch各自±3N·m，互不叠加
+#define YAW_TORQUE_LIMIT_NM 3.5f // 4310P手册额定3.5Nm，Yaw/Pitch各自限幅，不叠加
 #define YAW_RATE_FILTER_RAD_S 94.2477796077f // 速度反馈15Hz低通
 #define YAW_MANUAL_RATE_RAD_S 4.0f // 手动满杆瞄准速度，不因陀螺补偿放大
 /* 折叠态为车体相对位置保持，不套用升降对齐的±5度死区。
- * 2Nm是双向输出上限，零误差不强制输出固定扭矩；P调大更抗偏移，D调大更抑摆。 */
-#define YAW_FOLDED_TORQUE_LIMIT_NM (YAW_TORQUE_LIMIT_NM*(2.0f/3.0f))
+ * 折叠保持与正常Yaw共用额定3.5Nm上限，不再按比例降额；实际出力由PID决定。 */
+#define YAW_FOLDED_TORQUE_LIMIT_NM YAW_TORQUE_LIMIT_NM
 #define YAW_FOLDED_HOLD_KP_NM_PER_RAD 35.0f
 #define YAW_FOLDED_HOLD_KD_NM_PER_RAD_S 0.85f
 /* 手动Yaw恢复原有航向来源及使能条件；不以新增IMU条件封锁左右摇杆。
@@ -168,4 +168,41 @@
 #define LEGACY_FOLLOW_SPEED_PID {16.0f,0.01f,1.0f}
 #define LEGACY_SPIN_SPEED_PID {3.0f,0.0f,0.0f}
 #define LEGACY_BUFFER_PID {3.5f,0.0f,1.0f}
+/* ===== 升起态掉电恢复：不按跌落方向猜状态，以Flash中最后意图为准 ===== */
+#define LIFT_RESTORE_LEVEL_CENTER_RAD (-50.0f*0.01745329251994f) // 仅恢复放行窗口中心；4340最终目标仍是原标定-50.850157度
+#define LIFT_RESTORE_LEVEL_WINDOW_RAD (5.0f*0.01745329251994f) // 进入-55到-45度后才允许Pitch回水平
+#define LIFT_RESTORE_LEVEL_DWELL_MS 40U // 在窗口连续停留毫秒；调大更保守，调小更早放行
+
+/* ===== 键鼠独立响应；N挡摇杆原参数不变。先调斜坡/灵敏度，再调角度P，最后速度环 ===== */
+#define PITCH_MOUSE_DEG_PER_COUNT 0.05f // 鼠标Y每计数目标角度；调大相同鼠标位移转得更多
+#define PITCH_MOUSE_RATE_RAD_S (120.0f*0.01745329251994f) // 鼠标目标速度上限，调大快速甩动更快；仍受270度/秒纠偏上限约束
+#define PITCH_MOUSE_ACCEL (720.0f*0.01745329251994f) // 鼠标斜坡度/秒平方，调大起停更跟手；原摇杆仍90
+#define PITCH_MOUSE_ANGLE_KP PITCH_MANUAL_ANGLE_KP // 目标角跟随P，调大角误差消除更快，过大抖动/过冲
+#define PITCH_MOUSE_SPEED_KP PITCH_MANUAL_SPEED_KP // 速度环P，调大加力更快，过大高频抖动
+#define PITCH_MOUSE_SPEED_KI PITCH_MANUAL_SPEED_KI // 速度环I，补持续负载；不宜用它消除鼠标输入延迟
+#define PITCH_MOUSE_RATE_FEEDFORWARD 1.0f // 目标角速度直接前馈，1先跟目标速度再修角误差；调小更柔和
+#define YAW_MOUSE_DEG_PER_COUNT 0.05f // 鼠标X每计数角度，调大提高灵敏度，方向不变
+#define YAW_MOUSE_ANGLE_KP YAW_WORLD_ANGLE_KP // 世界角纠偏P，调大更快跟随，过大来回摆；速度PI仍共用底盘环
+#define CONTROL_MOUSE_TIMEOUT_MS 30U // 无新鼠标帧时目标速度清零；不是人为延迟，勿大幅增加
+
+/* ===== 移动中保持：有限刚度并非机械锁。先小幅增加P，振荡则退回并检查速度反馈 ===== */
+#define YAW_FOLDED_HOLD_KI_NM_PER_RAD_S 2.0f // 补持续外力，减少稳态偏移；对突发冲击不可能提前消除偏差
+#define YAW_FOLDED_INTEGRAL_LIMIT_NM 0.50f // 折叠Yaw积分上限；总输出仍受折叠上限约束，防止松手/停车后反冲
+/* YAW_FOLDED_HOLD_KP_NM_PER_RAD：折叠Yaw刚度；每次加5~10，D抑制回摆；达到折叠扭矩上限后再加P不增加力。
+ * LIFT_HOLD_KP_NM_PER_RAD：4340到位后的刚度；每次加5~10；LIFT_HOLD_KD_NM_PER_RAD_S抑制扰动速度。
+ * LIFT_HOLD_KI_NM_PER_RAD_S：缓慢补足偏载，不适合靠猛加I解决起步偏移；总输出仍限额定9Nm。 */
+
+/* ===== 总线发送节拍：闭环仍1ms计算，仅减少重复轮电流帧，给Yaw和反馈留带宽 ===== */
+#define MOTOR_TX_MAX_DEFERRED_CYCLES 3U // 4ms控制拍连续3次入队失败才停机；单次邮箱忙保留积分，反馈超时/故障仍立即退出
+#define CHASSIS_MOTOR_TX_PERIOD_MS 2U // 每组500Hz；停机零电流不等待该节拍
+/* ===== 摩擦轮低加速助力：只在有效使能、双轮新鲜反馈时，短时使用原15000电流上限 ===== */
+#define FRICTION_BOOST_ENABLE 1U // 0关闭助力恢复原控制；未实车验证的有界候选
+#define FRICTION_BOOST_SPEED_RATIO 0.80f // 低于目标80%才判定明显掉速；不是就绪阈值
+#define FRICTION_BOOST_MIN_ACCEL_RPM_S 1500.0f // 正向加速度不足此值持续一段时间才助力，调大更容易触发
+#define FRICTION_BOOST_QUALIFY_MS 80U // 低速/低加速持续毫秒，避免一帧抖动误触发
+#define FRICTION_BOOST_SAMPLE_MS 20U // 差分加速度的采样窗口，调大更平滑但检测更慢
+#define FRICTION_BOOST_MAX_MS 160U // 单次最大电流助力最长毫秒，禁止无限堵转
+#define FRICTION_BOOST_COOLDOWN_MS 1500U // 两次助力最小间隔，反复按键也不绕过此间隔
+#define FRICTION_BOOST_MAX_ATTEMPTS 2U // 每次持续使能最多两次；超过后掉速锁停，松开再开才恢复
+#define FRICTION_BOOST_FAIL_SPEED_RATIO 0.50f // 满时仍低于目标50%认为未脱困，两轮归零并锁停
 #endif

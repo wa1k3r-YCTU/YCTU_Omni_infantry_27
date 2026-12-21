@@ -20,7 +20,7 @@ volatile YawStabilityDebug yaw_stability_debug;
 #include "loader_control.h"
 extern VehicleControl vehicle_control;
 static volatile uint32_t recovery_tick;
-static volatile uint8_t recovery_seen,recovery_state,recovery_desired,recovery_error;
+static volatile uint8_t recovery_seen,recovery_state,recovery_desired,recovery_error,recovery_flags;
 
 /*
                            _ooOoo_
@@ -244,14 +244,17 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
     switch (rx_header.StdId)
     {
         case CAN_VEHICLE_RECOVERY_ID:
-            if(rx_header.IDE==CAN_ID_STD && rx_header.RTR==CAN_RTR_DATA && rx_header.DLC==4U &&
-               rx_data[0]==VEHICLE_RECOVERY_PROTOCOL_VERSION && rx_data[1]<=VEHICLE_FAULT &&
+            if(rx_header.IDE==CAN_ID_STD && rx_header.RTR==CAN_RTR_DATA && ((rx_header.DLC==5U && rx_data[0]==VEHICLE_RECOVERY_PROTOCOL_VERSION &&
+                 (rx_data[4]&~VEHICLE_RECOVERY_LOWER_FIRST)==0U &&
+                 (!rx_data[4] || (rx_data[1]==VEHICLE_RISING && rx_data[2]==VEHICLE_DEPLOYED))) ||
+                (rx_header.DLC==4U && rx_data[0]==2U)) && rx_data[1]<=VEHICLE_FAULT &&
                (rx_data[2]==VEHICLE_FOLDED || rx_data[2]==VEHICLE_DEPLOYED) &&
                (rx_data[1]==VEHICLE_FAULT ||
                 (rx_data[2]==VEHICLE_FOLDED && (rx_data[1]==VEHICLE_FOLDED || rx_data[1]==VEHICLE_LOWERING)) ||
                 (rx_data[2]==VEHICLE_DEPLOYED && (rx_data[1]==VEHICLE_DEPLOYED || rx_data[1]==VEHICLE_RISING)))) {
                 recovery_tick=HAL_GetTick();recovery_state=rx_data[1];
-                recovery_desired=rx_data[2];recovery_error=rx_data[3];recovery_seen=1U;
+                recovery_desired=rx_data[2];recovery_error=rx_data[3];
+                recovery_flags=rx_header.DLC==5U?rx_data[4]:0U;recovery_seen=1U;
             } else recovery_seen=0U;
             break;
         case VT03_CAN_FIRST_ID:
@@ -760,8 +763,9 @@ static void yaw_send_mit_velocity(int16_t rate_mrad_s)
     float scaled=(torque+10.0f)*(4095.0f/20.0f);
     uint16_t t=(uint16_t)(torque<0?ceilf(scaled):floorf(scaled));
     uint8_t data[8]={0x7F,0xFF,0x7F,0xF0,0,0,(uint8_t)(t>>8),(uint8_t)t};
-    if(yaw_send_frame(&hcan2,DM_YAW_4310_CAN_ID,data,8U)!=HAL_OK)
-        yaw_torque_control=(YawTorqueControl){0};
+    /* One missed enqueue is not a new controller/mode: retain its load integral.
+       Feedback/RC watchdogs still stop genuine outages. */
+    yaw_send_frame(&hcan2,DM_YAW_4310_CAN_ID,data,8U);
 }
 
 /* 0 idle, 1 FC sent/waiting, 2 enabled feedback seen, 3 feedback timeout. */
@@ -802,7 +806,8 @@ void CAN_service_yaw(void)
     static uint32_t service_tick;
     static uint32_t enable_tick;
     static uint8_t may_be_enabled;
-    static uint8_t disable_sent;
+    static uint8_t disable_sent,restore_hold_captured;
+    static float restore_hold_position;
     uint8_t fresh;
     uint8_t enabled_target;
     uint8_t motor_status;
@@ -812,10 +817,15 @@ void CAN_service_yaw(void)
 
     if (now - service_tick < 4U)
         return;
+    if(service_tick && now-service_tick>yaw_diagnostic.max_service_gap)
+        yaw_diagnostic.max_service_gap=now-service_tick;
     service_tick = now;
 
     primask = __get_PRIMASK();
     __disable_irq();
+    /* RX may preempt between the task timestamp and this snapshot. Read the
+       clock AFTER masking IRQs: unsigned age must not see a future RX tick. */
+    now = HAL_GetTick();
     fresh = yaw_feedback_fresh();
     feedback_tick = yaw_feedback_tick;
     motor_status = yaw_motor_status;
@@ -830,6 +840,25 @@ void CAN_service_yaw(void)
          (yaw_target_enabled && now-yaw_target_tick<CAN_YAW_TIMEOUT_MS));
     __set_PRIMASK(primask);
 
+    /* Capture the FIRST running -> stop decision, before resets/retries obscure it.
+       1 RC, 2 peer/target, 3 missing/disabled motor feedback, 4 driver fault. */
+    uint32_t stop_cause=!enabled_target?(remote_control_active()?2U:1U):
+        ((!fresh || motor_status==0U)?3U:(motor_status>1U?4U:0U));
+    if(yaw_enable_phase==2U && stop_cause){
+        yaw_diagnostic.stop_reason=stop_cause;yaw_diagnostic.stop_tick=now;++yaw_diagnostic.stop_count;
+        yaw_diagnostic.stop_feedback_age=yaw_feedback_seen?now-feedback_tick:0xFFFFFFFFU;
+        yaw_diagnostic.stop_peer_age=recovery_seen?now-recovery_tick:0xFFFFFFFFU;
+        yaw_diagnostic.stop_target_age=now-yaw_target_tick;
+        yaw_diagnostic.stop_rc_age=now-vt03_last_frame_tick;
+        yaw_diagnostic.stop_status=motor_status;yaw_diagnostic.stop_state=vehicle_control.state;
+        yaw_diagnostic.stop_phase=yaw_enable_phase;yaw_diagnostic.stop_crc=vt03_crc_error_count;
+        yaw_diagnostic.stop_fragments=vt03_can_fragment_error_count;
+        yaw_diagnostic.stop_can1_esr=hcan1.Instance->ESR;yaw_diagnostic.stop_can2_esr=hcan2.Instance->ESR;
+        yaw_diagnostic.stop_tx_ok=yaw_diagnostic.mit_ok;yaw_diagnostic.stop_tx_fail=yaw_diagnostic.mit_fail;
+    }
+    uint8_t lower_first=peer_live && (recovery_flags&VEHICLE_RECOVERY_LOWER_FIRST);
+    if(!lower_first || !enabled_target || !fresh || !position_ready || motor_status!=1U)restore_hold_captured=0U;
+    if(lower_first && position_ready && !restore_hold_captured){restore_hold_position=position_snapshot;restore_hold_captured=1U;}
     uint8_t stopped=match_wheels_stopped();
     float body_rate=match_body_rate();
     float relative=DM_YAW_DIRECTION*(position_snapshot-DM_YAW_ZERO_RAD);
@@ -851,7 +880,7 @@ void CAN_service_yaw(void)
     }
     if (!enabled_target)
         yaw_enable_phase = 0U;
-    else if (yaw_enable_phase == 2U && (!fresh || motor_status==0U)) {
+    else if (yaw_enable_phase == 2U && (!fresh || motor_status!=1U)) {
         yaw_enable_phase=3U;yaw_recovery_tick=now;
     }
     else if (yaw_enable_phase == 3U && now-yaw_recovery_tick>=200U &&
@@ -868,11 +897,6 @@ void CAN_service_yaw(void)
             may_be_enabled = 0U;
         if ((may_be_enabled || (fresh && motor_status == 1U)) && !disable_sent)
         {
-            yaw_diagnostic.stop_reason = !enabled_target ?
-                (remote_control_active() ? 2U : 1U) :
-                (yaw_enable_phase == 3U ? 3U : 4U);
-            yaw_diagnostic.stop_feedback_age = yaw_feedback_seen ?
-                now - feedback_tick : 0xFFFFFFFFU;
             disable_sent = (yaw_send_mode_command(0xFDU) == HAL_OK);
             yaw_service_position(now);
             return;
@@ -894,10 +918,10 @@ void CAN_service_yaw(void)
         }
         float relative=DM_YAW_DIRECTION*(position_snapshot-DM_YAW_ZERO_RAD);
         float world=YawTorqueClamp(yaw_target_rate_mrad_s*.001f,MatchYawWorldLimit(body_rate));
-        float rate=!position_ready?0.0f:(vehicle_control.state==VEHICLE_DEPLOYED?
+        float rate=(!position_ready || lower_first)?0.0f:(vehicle_control.state==VEHICLE_DEPLOYED?
             MatchYawCompensate(world,body_rate):MatchYawHomeRate(relative));
-        yaw_folded_hold=vehicle_control.state==VEHICLE_FOLDED?(position_ready?1U:2U):0U;
-        yaw_hold_relative=relative;
+        yaw_folded_hold=(vehicle_control.state==VEHICLE_FOLDED || lower_first)?(position_ready?1U:2U):0U;
+        yaw_hold_relative=lower_first?DM_YAW_DIRECTION*(position_snapshot-restore_hold_position):relative;
         yaw_stability_debug.tick=now;yaw_stability_debug.folded=yaw_folded_hold;
         yaw_stability_debug.world_valid=measured_world_valid;
         yaw_stability_debug.requested_world=yaw_target_rate_mrad_s*.001f;
@@ -930,11 +954,10 @@ void CAN_service_yaw(void)
         }
     }
 
-    /* Query position and status even while the driver is disabled. */
-    {
-        /* FD is the documented disabled status request; no undocumented CC. */
-        yaw_send_mode_command(0xFDU);
-        disable_sent = 0U;
+    /* Waiting for a NEW enabled feedback must never send FD between FC retries.
+       Only explicit stop / stale feedback / real fault may request disable. */
+    if(!enabled_target || yaw_enable_phase==3U || (fresh && motor_status>1U)) {
+        if(now-enable_tick>=20U){yaw_send_mode_command(0xFDU);enable_tick=now;}
     }
     yaw_service_position(now);
 }
