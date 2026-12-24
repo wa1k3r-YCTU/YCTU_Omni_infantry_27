@@ -107,9 +107,9 @@
 /* ===== 拨弹M2006：射频Hz、电调原始电流、堵转判据及反转时长；保留36:1和8发/圈。 ===== */
 #define LOADER_REDUCTION_RATIO 36.0f
 #define LOADER_POCKETS 8.0f
-#define LOADER_N_RATE_HZ 25.0f
-#define LOADER_S_RATE_HZ 100.0f
-#define LOADER_MAX_RATE_HZ 25.0f
+#define LOADER_N_RATE_HZ 20.0f
+#define LOADER_S_RATE_HZ 20.0f
+#define LOADER_MAX_RATE_HZ 20.0f
 #define LOADER_DIRECTION 1.0f
 #define LOADER_CURRENT_LIMIT 5000.0f
 #define LOADER_FEEDBACK_TIMEOUT_MS 20U
